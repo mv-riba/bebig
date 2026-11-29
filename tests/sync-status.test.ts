@@ -25,16 +25,16 @@ test('a finished timer counts as waiting for the entry it saves', () => {
   assert.ok(store.unsyncedEntries().waiting.has('entry-from-timer'));
 });
 
-test('other caregivers are named by first name, never the current user', () => {
-  assert.equal(store.otherCaregiverNames(baby), '');
+test('one other caregiver is named by first name; two or more are "other caregivers"', () => {
+  assert.deepEqual(store.otherCaregivers(baby), { count: 0, name: null });
   store.setState(s => {
     s.users.u2 = { user_id: 'u2', email: 'c@x', display_name: 'Cristian Riba' } as any;
     s.users.u3 = { user_id: 'u3', email: 'a@x', display_name: 'Anna' } as any;
     s.access.a2 = { access_id: 'a2', baby_id: baby, user_id: 'u2', role: 'caregiver', invitation_status: 'accepted' } as any;
   });
-  assert.equal(store.otherCaregiverNames(baby), 'Cristian');
+  assert.deepEqual(store.otherCaregivers(baby), { count: 1, name: 'Cristian' });
   store.setState(s => { s.access.a3 = { access_id: 'a3', baby_id: baby, user_id: 'u3', role: 'caregiver', invitation_status: 'accepted' } as any; });
-  assert.equal(store.otherCaregiverNames(baby), 'Cristian and Anna');
+  assert.deepEqual(store.otherCaregivers(baby), { count: 2, name: null });
 });
 
 test('the copy is stale once a regular 15-second check has been missed', () => {
