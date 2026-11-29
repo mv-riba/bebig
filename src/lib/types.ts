@@ -164,7 +164,10 @@ export interface AIInsight {
   predicted_at?: string;
   uncertainty_minutes?: number;
   limited_data_note?: string;
+  /** 24 values, 00:00–24:00: average minutes asleep in each hour (0–60). */
   histogram?: number[];
+  /** The window named in the description, in minutes after midnight (may run past 24:00). */
+  histogram_window?: { start_minute: number; minutes: number };
 }
 
 // ---------- Extra trackers (optional, opt-in) ----------

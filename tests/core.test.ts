@@ -107,6 +107,40 @@ test('insights: nothing shown below 3 days; patterns and predictions after', () 
   assert.ok(p.uncertainty_minutes! >= 15);
 });
 
+test('sleep chart: 24 hours, night sleep across midnight counts, today left out', () => {
+  // each day: a night sleep 21:00–05:00 (crosses midnight) and one nap 13:00–14:00
+  const today = time.todayKey(TZ);
+  const now = time.dayStart(today, TZ).getTime() + 2 * 3600e3; // 02:00 today, mid-night
+  const sleeps: any[] = [];
+  for (let i = 8; i >= 1; i--) {
+    const ds = time.dayStart(time.addDays(today, -i), TZ).getTime();
+    for (const [a, b] of [[13, 14], [21, 29]]) {
+      const st = ds + a * 3600e3, en = ds + b * 3600e3;
+      if (en < now) sleeps.push({ ...audit, sleep_id: `s${i}-${a}`, start_datetime: new Date(st).toISOString(), end_datetime: new Date(en).toISOString(), duration_seconds: (en - st) / 1000, status: 'completed', pauses: [] });
+    }
+  }
+  const rep = buildInsights({ baby, feeds: [], sleeps, poos: [] } as any, '24h', now);
+  assert.equal(rep.sleepHistogram.length, 24);
+  const nap = rep.observations.find(o => o.insight_id === 'sleep-nap-window')!;
+  assert.ok(nap, 'window found');
+  assert.equal(nap.histogram!.length, 24);
+  // the window is in the night, not limited to daytime
+  const w = nap.histogram_window!; const mid = (w.start_minute + w.minutes / 2) % 1440;
+  assert.ok(mid >= 21 * 60 || mid <= 5 * 60, `window centre ${mid} should be at night`);
+  // full night hours are a full hour asleep; the nap hour too; awake hours are 0
+  assert.equal(Math.round(rep.sleepHistogram[2]), 60);
+  assert.equal(Math.round(rep.sleepHistogram[13]), 60);
+  assert.equal(Math.round(rep.sleepHistogram[10]), 0);
+  // a half-finished today doesn't pull the averages down: the 7-day window minus today = 6 full days
+  assert.equal(nap.days_covered, 6);
+  assert.ok(rep.sleepHistogram.every(v => v <= 60));
+});
+
+test('sleep window label wraps past midnight', () => {
+  assert.equal(time.formatMinutesOfDay(22 * 60 + 240, '24h'), '02:00');
+  assert.equal(time.formatMinutesOfDay(22 * 60 + 240, '12h'), '2:00 am');
+});
+
 test('assistant: facts from records, estimates labelled, medical questions redirected', () => {
   const now = Date.now(); const d = synthetic(5, now);
   const last = answer('When did my baby last eat?', d, [], '24h', now)[0];
