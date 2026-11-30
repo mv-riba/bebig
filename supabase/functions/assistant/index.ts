@@ -3,7 +3,8 @@
 // The model may only rephrase that verified answer — it never receives raw records and never adds numbers.
 // Requires: ANTHROPIC_API_KEY secret. The caller must be signed in, a member of the baby's profile, have consented
 // on the server (profiles.ai_consent_at, migration 0005), and the baby must have Bebig Plus with today's quota left
-// (use_ai_quota(baby), migration 0006 — free plans get the verified answer unchanged).
+// (use_ai_quota(baby), migrations 0006 + 0012 — free plans, the kill switch and the per-user, per-family and
+// global daily limits all return the verified answer unchanged).
 // Anything that isn't allowed gets the verified answer back unchanged, so the app never breaks.
 // Deploy: supabase functions deploy assistant
 import { createClient } from 'npm:@supabase/supabase-js@2.45.4'; // pinned: a new upstream release can't change this function silently
