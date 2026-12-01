@@ -245,6 +245,12 @@ input:disabled { opacity: .6; } textarea { resize: vertical; } input::placeholde
 .pred-row > div { display: flex; flex-direction: column; }
 .trend-row { display: flex; flex-direction: column; gap: 4px; padding: 10px 0; } .trend-row + .trend-row { border-top: 1px solid var(--line); }
 .trend-row > span:first-child { font-weight: 700; }
+/* Sleep pattern card: 7 days / 4 weeks switch and the 4-week view */
+.insight .seg { margin: 10px 0 4px; } .insight .seg-opt { min-height: 38px; font-size: .86rem; }
+.long-sleep { display: flex; flex-direction: column; gap: 6px; margin-top: 4px; }
+.long-sleep h4 { margin: 12px 0 0; font-size: .95rem; }
+.long-sleep .trend-rows { border-top: 1px solid var(--line); }
+.insight .plus-lock { margin: 8px 0 0; }
 .trend-vals { display: flex; gap: 16px; align-items: baseline; flex-wrap: wrap; } .trend-vals em { font-style: normal; display: block; }
 .delta { font-size: .82rem; font-weight: 700; color: var(--muted); }
 
