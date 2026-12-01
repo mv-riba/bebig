@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
 import { useBaby } from '../ui/hooks';
 import { useNav, Route } from '../ui/nav';
-import { Page, Row, Field, Segmented, useToast, Chip, useConfirm } from '../ui/ui';
+import { Page, Row, Field, Segmented, useToast, Chip, useConfirm, NotMedicalAdvice } from '../ui/ui';
 import { IChevron, IBottle, IUsers, IChart, IExport, ISliders, IShield, ITrash, IEdit, IBell, ICrown } from '../ui/icons';
 import { BabyAvatar } from './Home';
 import {
@@ -65,6 +65,7 @@ export function Settings() {
         <Row icon={<IEdit />} title="Account" sub={me?.email} onClick={go({ name: 'account' })} right={<IChevron />} />
       </div>
       {syncMode() === 'remote' && <SyncRow />}
+      <NotMedicalAdvice small />
       <p className="muted tiny center">Bebig {config.version} · {syncMode() === 'local' ? 'Local mode: data is stored on this device only' : 'Cloud sync on'}</p>
       <p className="muted tiny center"><a className="link" href="https://bebig.mvriba.com/" target="_blank" rel="noopener">Discover more about Bebig</a></p>
       <p className="muted tiny center">Bebig is made by MVR Studios · <span className="nowrap">Business ID 3485332-7</span></p>
@@ -209,11 +210,13 @@ export function SharingPage({ onBack }: { onBack: () => void }) {
       <h2 className="sec-title">Members</h2>
       <div className="card list">{active.map(a => {
         const ms = memberState(a, active, st);
+        const showKeep = ms !== 'free' && active.length > 2 && (ms === 'paused' || temporary);
         return (
-          <Row key={a.access_id} icon={<span className={`avatar avatar-ph sm ${ms === 'paused' ? 'paused' : ''}`}>{nameOf(a)[0].toUpperCase()}</span>}
+          // With two buttons there isn't room beside the name and email, so they move to their own line below.
+          <Row key={a.access_id} className={showKeep ? 'row-actions-below' : ''} icon={<span className={`avatar avatar-ph sm ${ms === 'paused' ? 'paused' : ''}`}>{nameOf(a)[0].toUpperCase()}</span>}
             title={nameOf(a)} sub={<>{a.invited_email} · {STATE_LABEL[ms]}{ms === 'free' && active.length > 2 && !st.plus ? ' · on the free plan' : ''}</>}
             right={isOwner && a.role !== 'owner' ? <span className="btn-row">
-              {ms !== 'free' && active.length > 2 && (ms === 'paused' || temporary) && <button className="btn soft small" onClick={() => keep(a.access_id)}>{ms === 'paused' ? 'Unpause' : 'Keep on free'}</button>}
+              {showKeep && <button className="btn soft small" onClick={() => keep(a.access_id)}>{ms === 'paused' ? 'Unpause' : 'Keep on free'}</button>}
               <button className="btn soft small danger" onClick={async () => { if (await confirm({ title: 'Revoke access?', text: `${a.invited_email} will no longer see ${b.name}’s records.`, ok: 'Revoke', danger: true })) { revokeAccess(a.access_id); toast('Access revoked'); } }}>Revoke</button>
             </span> : null} />
         );
