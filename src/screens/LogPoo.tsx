@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { Page, Segmented, Field, NotesField, useToast, Wave, useConfirm } from '../ui/ui';
+import { Page, Segmented, Field, NotesField, useToast, Wave, useConfirm, NotMedicalAdvice } from '../ui/ui';
 import { IInfo, ITrash, IDrop, IPoo } from '../ui/icons';
 import { useBaby } from '../ui/hooks';
 import { useNav } from '../ui/nav';
@@ -20,7 +20,8 @@ export const COLOURS: { value: PooColour; label: string; hex: string }[] = [
 ];
 export const colourLabel = (c?: string | null) => COLOURS.find(x => x.value === c)?.label ?? '';
 
-// NOTE: Notice copy is a draft and MUST be clinically reviewed before release (PRD 8.3).
+// Notices stay non-diagnostic: they say what to do, never what it is. Decided 27 Nov 2026: no clinical review,
+// because Bebig isn't medical advice; the shared line below says so wherever a colour is logged.
 export function healthNotice(colour: PooColour | null | undefined, ageDays: number): string | null {
   if (colour === 'pale') return 'White, pale or grey stools can sometimes be a sign of a problem that needs prompt checking. Please contact your doctor or another healthcare professional promptly — even if your baby seems well.';
   if (colour === 'red') return 'Red or visibly bloody stools should be checked. Please contact your doctor or another healthcare professional promptly.';
@@ -91,7 +92,7 @@ export function LogPoo({ entryId, draftId, onKey, onDone }: { entryId?: string; 
       </>}
       <NotesField value={notes} onChange={setNotes} placeholder={wetOnly ? 'optional' : 'e.g. unusual colour…'} />
       {notice && <div className="alert notice" role="note"><IInfo size={20} /><span>{notice}</span></div>}
-      {!notice && !wetOnly && <p className="muted small">Colour alone can’t tell whether something is normal. If anything about your baby worries you, contact your healthcare provider.</p>}
+      {!wetOnly && <NotMedicalAdvice />}
       {err && <div className="alert error" role="alert">{err}</div>}
       <button className="btn primary block" onClick={save}>{existing ? 'Save changes' : `Save ${wetOnly ? 'Wet nappy' : noun}`}</button>
       <Wave tone="sage" />

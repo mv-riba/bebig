@@ -142,6 +142,12 @@ export function Stepper({ value, onChange, step = 1, min = 0, max = 999, unit, l
   );
 }
 
+/** One wording everywhere Bebig says something health-related (Play health policy; keeps Bebig a tracker, not a medical
+ *  device under EU MDR). The Assistant keeps its own short note. */
+export const NOT_MEDICAL_ADVICE = 'Bebig tracks routines and isn’t medical advice. If you’re worried about your baby, contact a healthcare professional.';
+export function NotMedicalAdvice({ small = false }: { small?: boolean }) {
+  return <p className={`muted ${small ? 'tiny center' : 'small'} not-medical`} role="note">{NOT_MEDICAL_ADVICE}</p>;
+}
 export function Empty({ icon, title, text, action }: { icon?: React.ReactNode; title: string; text?: string; action?: React.ReactNode }) {
   return <div className="empty">{icon && <div className="empty-ic">{icon}</div>}<strong>{title}</strong>{text && <p>{text}</p>}{action}</div>;
 }
@@ -168,21 +174,24 @@ export function Wave({ tone = 'sage' }: { tone?: 'sage' | 'peach' | 'lav' }) {
 
 
 // ---------- In-app confirmation dialog (replaces window.confirm/prompt; works in installed PWAs & embedded frames) ----------
-interface ConfirmOpts { title: string; text?: string; ok?: string; cancel?: string; danger?: boolean; typeWord?: string }
-const ConfirmCtx = createContext<(o: ConfirmOpts) => Promise<boolean>>(async () => false);
+/** alt: a third choice between Cancel and OK (e.g. "Keep both"); choosing it resolves to 'alt'. */
+interface ConfirmOpts { title: string; text?: string; ok?: string; cancel?: string; danger?: boolean; typeWord?: string; alt?: string }
+type Answer = boolean | 'alt';
+const ConfirmCtx = createContext<(o: ConfirmOpts) => Promise<Answer>>(async () => false);
 export const useConfirm = () => useContext(ConfirmCtx);
 export function ConfirmProvider({ children }: { children: React.ReactNode }) {
-  const [st, setSt] = useState<(ConfirmOpts & { resolve: (v: boolean) => void }) | null>(null);
+  const [st, setSt] = useState<(ConfirmOpts & { resolve: (v: Answer) => void }) | null>(null);
   const [typed, setTyped] = useState('');
-  const ask = useCallback((o: ConfirmOpts) => new Promise<boolean>(resolve => { setTyped(''); setSt({ ...o, resolve }); }), []);
-  const close = (v: boolean) => { st?.resolve(v); setSt(null); };
+  const ask = useCallback((o: ConfirmOpts) => new Promise<Answer>(resolve => { setTyped(''); setSt({ ...o, resolve }); }), []);
+  const close = (v: Answer) => { st?.resolve(v); setSt(null); };
   return (
     <ConfirmCtx.Provider value={ask}>
       {children}
       <Sheet open={!!st} onClose={() => close(false)} title={st?.title ?? ''}>
         {st?.text && <p className="muted">{st.text}</p>}
         {st?.typeWord && <Field label={`Type ${st.typeWord} to confirm`}><input autoFocus value={typed} onChange={e => setTyped(e.target.value)} /></Field>}
-        <div className="btn-row" style={{ marginTop: 16 }}>
+        {st?.alt && <button className="btn soft block" style={{ marginTop: 16 }} onClick={() => close('alt')}>{st.alt}</button>}
+        <div className="btn-row" style={{ marginTop: st?.alt ? 8 : 16 }}>
           <button className="btn soft" onClick={() => close(false)}>{st?.cancel ?? 'Cancel'}</button>
           <button className={`btn ${st?.danger ? 'danger' : 'primary'}`} disabled={!!st?.typeWord && typed.trim() !== st.typeWord} onClick={() => close(true)}>{st?.ok ?? 'Confirm'}</button>
         </div>
