@@ -1,11 +1,14 @@
 import React, { useState } from 'react';
-import { Page, Field, Segmented, Sheet, Stepper, useToast, useConfirm, useNow, Row } from '../ui/ui';
+import { Page, Field, NotesField, Segmented, Sheet, Stepper, useToast, useConfirm, useNow, Row } from '../ui/ui';
 import { IChevron, IPlus, ICheck, IDrop, IInfo, ITrash, ICrown } from '../ui/icons';
 import { useBaby } from '../ui/hooks';
-import { useNav } from '../ui/nav';
-import { upsertEntry, deleteEntry, restoreEntry, getState, updateBaby, useStore, startExtraTimer, pauseExtraTimer, resumeExtraTimer, stopExtraTimer, discardExtraTimer, extraTimerSeconds, extraTimersOf, timerStartedBy } from '../lib/store';
+import { useNav, TAB_LABEL } from '../ui/nav';
+import { upsertEntry, deleteEntry, restoreEntry, getState, updateBaby, useStore, startExtraTimer, pauseExtraTimer, resumeExtraTimer, stopExtraTimer, discardExtraTimer, extraTimerSeconds, extraTimersOf, timerStartedBy, live, currentUserId } from '../lib/store';
+import { similarEntry, similarQuestion } from '../lib/duplicates';
 import { IPlay, IPause, IStop } from '../ui/icons';
 import { MAX_EXTRA_AMOUNT } from '../lib/validate';
+import { overlappingExtras, mergeExtras, extraSpan } from '../lib/merge';
+import { askMerge, applyMerge } from '../ui/overlap';
 import { PRESETS, KIND_INFO, LEVELS, cap, setPreset, logExtraNow, logWetNow, oneTap, tileStatus, dailyEntryOn } from '../lib/extras';
 import { toLocalInput, fromLocalInput, formatAgo, todayKey, dateKey, formatClock, formatTime, formatDuration } from '../lib/time';
 import type { TrackerDef, TrackerIcon, TrackerKind, ExtraEntry, Level } from '../lib/types';
@@ -95,7 +98,7 @@ export function TrackerEditor({ id, onDone }: { id?: string; onDone: () => void 
   };
   return (
     <Page title={ex ? 'Edit tracker' : 'New tracker'} onCancel={onDone} className="form-page"
-      right={ex && !ex.preset ? <button className="icon-btn danger" aria-label="Delete tracker" onClick={async () => { if (await confirm({ title: `Delete “${ex.name}”?`, text: 'Its past entries will be hidden too.', ok: 'Delete', danger: true })) { deleteEntry('trackers', ex.tracker_id); toast('Tracker deleted', { label: 'Undo', run: () => restoreEntry('trackers', ex.tracker_id) }); onDone(); } }}><ITrash /></button> : null}>
+      right={ex && !ex.preset ? <button className="icon-btn danger" aria-label="Delete tracker" onClick={async () => { if (await confirm({ title: `Delete “${ex.name}”?`, text: extraTimersOf()[ex.tracker_id] ? 'Its past entries will be hidden too, and its running timer will be discarded.' : 'Its past entries will be hidden too.', ok: 'Delete', danger: true })) { deleteEntry('trackers', ex.tracker_id); toast('Tracker deleted', { label: 'Undo', run: () => restoreEntry('trackers', ex.tracker_id) }); onDone(); } }}><ITrash /></button> : null}>
       <Field label="Name"><input value={name} maxLength={40} placeholder="e.g. Vitamin D" onChange={e => setName(e.target.value)} disabled={!!ex?.preset} /></Field>
       <Field label="Icon">
         <div className="icon-pick" role="radiogroup" aria-label="Icon">{ICONS.map(i => (
@@ -116,22 +119,24 @@ export function TrackerEditor({ id, onDone }: { id?: string; onDone: () => void 
 }
 
 // ---------------- Log / edit an extra entry ----------------
-export function ExtraForm({ trackerId, entryId, onKey, onDone }: { trackerId?: string; entryId?: string; onKey?: string; onDone: () => void }) {
-  const ctx = useBaby(); const toast = useToast(); const confirm = useConfirm(); const now = useNow(1000); const canX = useCanExtras();
+export function ExtraForm({ trackerId, entryId, draftId, onKey, onDone }: { trackerId?: string; entryId?: string; draftId?: string; onKey?: string; onDone: () => void }) {
+  const ctx = useBaby(); const nav = useNav(); const toast = useToast(); const confirm = useConfirm(); const now = useNow(1000); const canX = useCanExtras();
   const timer = useStore(s => extraTimersOf(s)[trackerId ?? ''] ?? null);
   const ex: ExtraEntry | undefined = entryId ? getState().extras[entryId] : undefined;
+  // the starting values: the entry being edited, or one just undone (opened again as a new entry to correct)
+  const seed: ExtraEntry | undefined = ex ?? (draftId ? getState().extras[draftId] : undefined);
   const t: TrackerDef | undefined = getState().trackers[ex?.tracker_id ?? trackerId ?? ''];
   const tz = ctx?.baby.timezone ?? 'UTC';
-  const [time, setTime] = useState(toLocalInput(ex?.datetime ?? defaultTime(tz, onKey), tz));
-  const [value, setValue] = useState<string>(ex?.value_num != null ? String(ex.value_num) : '');
-  const [mins, setMins] = useState<number | null>(ex?.duration_seconds != null ? Math.round(ex.duration_seconds / 60) : null);
-  const [level, setLevel] = useState<Level | null>(ex?.level ?? null);
-  const [notes, setNotes] = useState(ex?.notes ?? '');
+  const [time, setTime] = useState(toLocalInput(seed?.datetime ?? defaultTime(tz, onKey), tz));
+  const [value, setValue] = useState<string>(seed?.value_num != null ? String(seed.value_num) : '');
+  const [mins, setMins] = useState<number | null>(seed?.duration_seconds != null ? Math.round(seed.duration_seconds / 60) : null);
+  const [level, setLevel] = useState<Level | null>(seed?.level ?? null);
+  const [notes, setNotes] = useState(seed?.notes ?? '');
   const [err, setErr] = useState<string | null>(null);
   if (!ctx || !t) return null;
   // a running timer can always be stopped and saved, even if Plus ended while it ran
   if (!ex && !timer && !canX) return <Page title={t.name} onCancel={onDone}><PlusLock title="Extra trackers are part of Bebig Plus" text={EXTRAS_LOCK_TEXT} /></Page>;
-  const save = () => {
+  const save = async () => {
     setErr(null);
     let iso: string;
     try { iso = fromLocalInput(time, tz); } catch (x: any) { return setErr(x.message); }
@@ -144,9 +149,32 @@ export function ExtraForm({ trackerId, entryId, onKey, onDone }: { trackerId?: s
     // "Once a day" trackers: only one entry per day, so every caregiver sees the same check-off
     const given = dailyEntryOn(t, ctx.extras.filter(e => e.extra_id !== ex?.extra_id), tz, dateKey(iso, tz));
     if (given) return setErr(`${t.name} was already given that day at ${formatTime(given.datetime, tz, ctx.prefs.time_format)}. Edit that entry instead.`);
+    // a timed extra (e.g. a walk) saved over the time of one already logged: really one, so offer to merge them
+    let askedOverlap = false;
+    if (t.kind === 'duration') {
+      const cand = { extra_id: ex?.extra_id ?? '', tracker_id: t.tracker_id, datetime: iso, duration_seconds: (mins ?? 0) * 60, notes: notes.trim() || null };
+      const others = overlappingExtras(cand, ctx.extras);
+      if (others.length) {
+        const choice = await askMerge(confirm, t.name.toLowerCase(), others.map(o => { const [a, b] = extraSpan(o)!; return { start: new Date(a).toISOString(), end: new Date(b).toISOString() }; }), tz, ctx.prefs.time_format);
+        if (choice === 'cancel') return;
+        if (choice === 'merge') {
+          let merged;
+          try { merged = mergeExtras([...others, cand]); } catch (x: any) { return setErr(x.message); }
+          const undo = applyMerge('extras', others, ex?.extra_id, { ...merged, baby_id: ctx.baby.baby_id, tracker_id: t.tracker_id, value_num: null, level: null });
+          toast(`Merged into one ${t.name.toLowerCase()}`, { label: 'Undo', run: undo });
+          onDone(); return;
+        }
+        askedOverlap = true;
+      }
+    }
+    if (!ex && !askedOverlap) {
+      const s = getState();
+      const like = similarEntry({ kind: 'extra', e: { extra_id: '', tracker_id: t.tracker_id, datetime: iso } as ExtraEntry, t }, ctx.extras.filter(e => e.tracker_id === t.tracker_id).map(e => ({ kind: 'extra' as const, e, t })), tz);
+      if (like && !(await confirm(similarQuestion(like, t.name.toLowerCase(), formatTime((like.e as ExtraEntry).datetime, tz, ctx.prefs.time_format), s.users, currentUserId())))) return;
+    }
     const id = upsertEntry('extras', { ...(ex ?? {}), baby_id: ctx.baby.baby_id, tracker_id: t.tracker_id, datetime: iso,
       value_num: t.kind === 'amount' ? num : null, duration_seconds: t.kind === 'duration' ? (mins ?? 0) * 60 : null, level: t.kind === 'level' ? level : null, notes: notes.trim() || null });
-    toast(ex ? `${t.name} updated` : `${t.name} logged`, ex ? undefined : { label: 'Undo', run: () => deleteEntry('extras', id) });
+    toast(ex ? `${t.name} updated` : `${t.name} logged`, ex ? undefined : { label: 'Undo', run: () => { deleteEntry('extras', id); nav.push({ name: 'extra', trackerId: t.tracker_id, draftId: id }); } });
     onDone();
   };
   const timerAllowed = t.kind === 'duration' && !ex && !onKey;
@@ -165,7 +193,7 @@ export function ExtraForm({ trackerId, entryId, onKey, onDone }: { trackerId?: s
             {timer.segment_started_at
               ? <button className="btn soft" onClick={() => pauseExtraTimer(t.tracker_id)}><IPause size={16} /> Pause</button>
               : <button className="btn soft" onClick={() => resumeExtraTimer(t.tracker_id)}><IPlay size={16} /> Resume</button>}
-            <button className="btn primary" onClick={() => { try { const r = stopExtraTimer(t.tracker_id, notes.trim() || null); if (!r) throw new Error('This timer has already been stopped.'); toast(`${t.name} saved · ${formatDuration(r.secs)}`, { label: 'Undo', run: () => deleteEntry('extras', r.id) }); onDone(); } catch (x: any) { setErr(x.message); } }}><IStop size={16} /> Stop & save</button>
+            <button className="btn primary" onClick={() => { try { const r = stopExtraTimer(t.tracker_id, notes.trim() || null); if (!r) throw new Error('This timer has already been stopped.'); toast(`${t.name} saved · ${formatDuration(r.secs)}`, { label: 'Undo', run: () => { deleteEntry('extras', r.id); nav.push({ name: 'extra', trackerId: t.tracker_id, draftId: r.id }); } }); onDone(); } catch (x: any) { setErr(x.message); } }}><IStop size={16} /> Stop & save</button>
           </div>
           <button className="link small" onClick={async () => { if (await confirm({ title: `Discard the ${t.name} timer?`, text: 'Nothing will be saved.', ok: 'Discard', danger: true })) discardExtraTimer(t.tracker_id); }}>Discard timer</button>
         </>
@@ -173,7 +201,7 @@ export function ExtraForm({ trackerId, entryId, onKey, onDone }: { trackerId?: s
     </div>
   );
   return (
-    <Page title={ex ? `Edit ${t.name}` : t.name} onCancel={onDone} className="form-page"
+    <Page title={ex ? `Edit ${t.name}` : t.name} onCancel={timer && !ex ? undefined : onDone} onBack={timer && !ex ? onDone : undefined} backLabel={TAB_LABEL[nav.tab]} className="form-page"
       right={ex ? <button className="icon-btn danger" aria-label="Delete entry" onClick={() => { deleteEntry('extras', ex.extra_id); toast('Entry deleted', { label: 'Undo', run: () => restoreEntry('extras', ex.extra_id) }); onDone(); }}><ITrash /></button> : null}>
       {timerView}
       {!timer && <>
@@ -181,12 +209,12 @@ export function ExtraForm({ trackerId, entryId, onKey, onDone }: { trackerId?: s
       {t.kind === 'amount' && <Field label={`Amount (${t.unit})`}><input inputMode="decimal" value={value} onChange={e => setValue(e.target.value)} /></Field>}
       {t.kind === 'duration' && <Field label="Duration"><Stepper label="duration" value={mins} onChange={setMins} step={5} max={600} unit="min" /></Field>}
       {t.kind === 'level' && <Field label="Level"><Segmented label="Level" value={level} onChange={setLevel} options={LEVELS.map(l => ({ value: l, label: cap(l) }))} /></Field>}
-      <Field label="Notes" hint="(optional)"><textarea rows={3} value={notes} onChange={e => setNotes(e.target.value)} /></Field>
+      <NotesField value={notes} onChange={setNotes} />
       {t.preset === 'congestion' && <div className="alert notice soft"><IInfo size={18} /><span>This is a record only. If you’re worried about your baby’s breathing or health, contact your doctor or another healthcare professional, or call your local emergency number if it feels urgent.</span></div>}
       {err && <div className="alert error" role="alert">{err}</div>}
       <button className="btn primary block" onClick={save}>{ex ? 'Save changes' : `Save ${t.name}`}</button>
       </>}
-      {timer && <Field label="Notes" hint="(optional, saved with the timer)"><textarea rows={2} value={notes} onChange={e => setNotes(e.target.value)} /></Field>}
+      {timer && <NotesField rows={2} hint="(optional, saved with the timer)" value={notes} onChange={setNotes} />}
       {timer && err && <div className="alert error" role="alert">{err}</div>}
     </Page>
   );

@@ -1,4 +1,4 @@
-import React, { useEffect, useState, useCallback } from 'react';
+import React, { useEffect, useLayoutEffect, useState, useCallback, useRef } from 'react';
 import { useStore, currentUserId, selectedBaby, isRemote, isInitialPullDone, onNotice } from './lib/store';
 import { Logo } from './screens/Auth';
 import { NavCtx, Tab, Route } from './ui/nav';
@@ -34,27 +34,64 @@ function Shell() {
   useReminders();
 
   // Integrate with browser/Android back button
+  // pops we started ourselves: the screen is already closed, so their popstate is skipped
+  const ownPops = useRef(0);
+  // Where the tab was scrolled to when the first screen opened on top of it, so coming back lands in the same place
+  const tabScroll = useRef(0);
+  const depth = useRef(0); depth.current = stack.length;
+  const tabRef = useRef(tab); tabRef.current = tab;
+  // Tabs other than Home sit on a history entry of their own ({ tab: true }) above Home's, so Android Back on
+  // Calendar, Insights, Assistant or Settings goes to Home instead of closing the app. Back on Home closes it.
   useEffect(() => {
-    const onPop = () => setStack(s => s.slice(0, -1));
+    if (tab !== 'home' && !history.state?.tab) {
+      history.replaceState(null, '', '#tab-home');
+      history.pushState({ tab: true }, '', '#tab-' + tab);
+    }
+    const onPop = () => {
+      if (ownPops.current > 0) { ownPops.current--; return; }
+      if (depth.current > 0) { setStack(s => s.slice(0, -1)); return; }
+      if (tabRef.current !== 'home') { setTabState('home'); history.replaceState(history.state, '', '#tab-home'); window.scrollTo(0, 0); }
+    };
     window.addEventListener('popstate', onPop);
     return () => window.removeEventListener('popstate', onPop);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
-  const push = useCallback((r: Route) => { history.pushState({ r: true }, ''); setStack(s => [...s, r]); window.scrollTo(0, 0); }, []);
-  const pop = useCallback(() => { history.back(); }, []);
-  const setTab = useCallback((t: Tab) => { setTabState(t); history.replaceState(history.state, '', '#tab-' + t); window.scrollTo(0, 0); }, []);
+  const push = useCallback((r: Route) => { if (depth.current === 0) tabScroll.current = window.scrollY; history.pushState({ r: true }, ''); setStack(s => [...s, r]); window.scrollTo(0, 0); }, []);
+  // Close the screen in the same render as the save or stop that called this. history.back() is asynchronous, so
+  // waiting for its popstate showed the screen's next state for a moment (e.g. a stopped sleep timer flashed the
+  // Edit Sleep form, a stopped feed or extras timer flashed the manual form with its Save button).
+  const pop = useCallback(() => { ownPops.current++; setStack(s => s.slice(0, -1)); history.back(); }, []);
+  const setTab = useCallback((t: Tab) => {
+    const from = tabRef.current;
+    if (t === from) { window.scrollTo(0, 0); return; }
+    tabRef.current = t; setTabState(t);
+    if (from === 'home') history.pushState({ tab: true }, '', '#tab-' + t);   // Home → other tab: Back returns Home
+    else if (t !== 'home') history.replaceState(history.state, '', '#tab-' + t);   // between other tabs: still one Back to Home
+    else if (history.state?.tab) { ownPops.current++; history.back(); }   // other tab → Home: drop that tab's entry
+    else history.replaceState(history.state, '', '#tab-home');
+    window.scrollTo(0, 0);
+  }, []);
   const openDay = useCallback((k: string) => { setCalendarKey(k); setTab('calendar'); }, [setTab]);
 
   const top = stack[stack.length - 1];
+  // The tab stays mounted (hidden) under a screen opened on top of it. Unmounting it meant Home was rebuilt from
+  // scratch on the way back (avatar photo reloaded, cards and timeline laid out again), which showed as a flash.
+  const covered = !!top;
+  const wasCovered = useRef(false);
+  useLayoutEffect(() => {
+    if (wasCovered.current && !covered) window.scrollTo(0, tabScroll.current);
+    wasCovered.current = covered;
+  }, [covered]);
   const overlay = top && (() => {
     switch (top.name) {
-      case 'feed': return <LogFeed key={top.entryId ?? 'new'} entryId={top.entryId} onKey={top.onKey} onDone={pop} />;
-      case 'poo': return <LogPoo key={top.entryId ?? 'new'} entryId={top.entryId} onKey={top.onKey} onDone={pop} />;
-      case 'sleep': return <LogSleep key={top.entryId ?? 'new'} entryId={top.entryId} onKey={top.onKey} onDone={pop} />;
+      case 'feed': return <LogFeed key={top.entryId ?? top.draftId ?? 'new'} entryId={top.entryId} draftId={top.draftId} onKey={top.onKey} onDone={pop} />;
+      case 'poo': return <LogPoo key={top.entryId ?? top.draftId ?? 'new'} entryId={top.entryId} draftId={top.draftId} onKey={top.onKey} onDone={pop} />;
+      case 'sleep': return <LogSleep key={top.entryId ?? top.draftId ?? 'new'} entryId={top.entryId} draftId={top.draftId} onKey={top.onKey} onDone={pop} />;
       case 'measure': if (top.id === 'birth') return <ProfileEdit onBack={pop} />; return <MeasureForm key={top.id ?? 'new'} id={top.id} onKey={top.onKey} onDone={pop} />;
       case 'growth': return <GrowthCharts onBack={pop} />;
       case 'extras-settings': return <ExtrasSettings onBack={pop} />;
       case 'tracker': return <TrackerEditor key={top.id ?? 'new'} id={top.id} onDone={pop} />;
-      case 'extra': return <ExtraForm key={top.entryId ?? top.trackerId ?? 'new'} trackerId={top.trackerId} entryId={top.entryId} onKey={top.onKey} onDone={pop} />;
+      case 'extra': return <ExtraForm key={top.entryId ?? top.draftId ?? top.trackerId ?? 'new'} trackerId={top.trackerId} entryId={top.entryId} draftId={top.draftId} onKey={top.onKey} onDone={pop} />;
       case 'profile': return <ProfileEdit onBack={pop} />;
       case 'feeding-pref': return <FeedingPrefPage onBack={pop} />;
       case 'sharing': return <SharingPage onBack={pop} />;
@@ -70,17 +107,16 @@ function Shell() {
   return (
     <NavCtx.Provider value={{ tab, setTab, push, pop, calendarKey, openDay, selectDay: setCalendarKey }}>
       <div className="app">
-        {overlay ? <main className="overlay">{overlay}</main> : (
-          <main className="main" id="main">
-            <InvitesBanner />
-            <PausedBanner />
-            {tab === 'home' && <Home />}
-            {tab === 'calendar' && <Calendar />}
-            {tab === 'insights' && <Insights />}
-            {tab === 'assistant' && <Assistant />}
-            {tab === 'settings' && <Settings />}
-          </main>
-        )}
+        {overlay && <main className="overlay">{overlay}</main>}
+        <main className="main" id="main" hidden={!!overlay}>
+          <InvitesBanner />
+          <PausedBanner />
+          {tab === 'home' && <Home />}
+          {tab === 'calendar' && <Calendar />}
+          {tab === 'insights' && <Insights />}
+          {tab === 'assistant' && <Assistant />}
+          {tab === 'settings' && <Settings />}
+        </main>
         {!overlay && (
           <nav className="tabbar" aria-label="Main">
             {TABS.map(t => (

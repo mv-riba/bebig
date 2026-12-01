@@ -139,6 +139,7 @@ export interface RemoteAuth {
   register(email: string, password: string, display_name: string, captchaToken?: string): Promise<{ user_id: string; email: string; display_name: string }>;
   signIn(email: string, password: string, captchaToken?: string): Promise<{ user_id: string; email: string; display_name: string }>;
   reset(email: string, captchaToken?: string): Promise<void>;
+  resetWithCode(email: string, code: string, password: string): Promise<{ user_id: string; email: string; display_name: string }>;
   signOut(): Promise<void>;
   deleteAccount(): Promise<void>;
   updateName(name: string): Promise<void>;
@@ -183,7 +184,7 @@ export function adoptRemoteUser(u: { user_id: string; email: string; display_nam
 export async function register(email: string, password: string, display_name: string, captchaToken?: string) {
   email = email.trim().toLowerCase();
   if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) throw new Error('Please enter a valid email address.');
-  if (password.length < 8) throw new Error('Password must be at least 8 characters.');
+  if (password.length < 8) throw new Error('Password must be at least 8 characters, include upper and lower case letters, a number, and a symbol.');
   if (remote) return adoptRemoteUser(await remote.register(email, password, display_name.trim(), captchaToken));
   if (Object.values(state.users).some(u => u.email === email)) throw new Error('An account with this email already exists.');
   const user_id = uuid(); const salt = uuid(); const hash = await hashPw(password, salt); const t = nowIso();
@@ -215,9 +216,17 @@ export async function resetPassword(email: string, newPassword: string, captchaT
   if (remote) return remote.reset(email, captchaToken);
   const c = state.credentials[email];
   if (!c) return; // never reveal whether an account exists
-  if (newPassword.length < 8) throw new Error('Password must be at least 8 characters.');
+  if (newPassword.length < 8) throw new Error('Password must be at least 8 characters, include upper and lower case letters, a number, and a symbol.');
   const salt = uuid(); const hash = await hashPw(newPassword, salt);
   setState(s => { s.credentials[email] = { ...c, salt, hash }; s.audit.push({ at: nowIso(), user_id: c.user_id, action: 'auth.password_reset' }); });
+}
+
+/** Remote mode: finish a reset with the code from the email; signs the user in with the new password. */
+export async function resetPasswordWithCode(email: string, code: string, newPassword: string) {
+  if (!remote) throw new Error('Not available in local mode.');
+  if (!/^\d{6,10}$/.test(code.replace(/\s/g, ''))) throw new Error('Please enter the code from the email.');
+  if (newPassword.length < 8) throw new Error('Password must be at least 8 characters, include upper and lower case letters, a number, and a symbol.');
+  return adoptRemoteUser(await remote.resetWithCode(email.trim().toLowerCase(), code, newPassword));
 }
 
 export function updateAccount(patch: Partial<Pick<User, 'display_name'>>) {
@@ -393,6 +402,7 @@ export function inviteCaregiver(baby_id: string, email: string, role: Role = 'ca
     queue(s, 'access', s.access[access_id]);
     s.audit.push({ at: t, user_id: uid, action: 'access.invited', detail: email });
   });
+  return access_id;
 }
 export function respondToInvite(access_id: string, accept: boolean) {
   const uid = currentUserId(); if (!uid) return;
@@ -447,6 +457,8 @@ export function upsertEntry<K extends Kind>(table: K, row: any, action?: SleepAc
 export function deleteEntry(table: Kind, id: string) {
   const row = (state[table] as any)[id]; if (!row) return;
   assertAccess(row.baby_id);
+  // a deleted tracker's running timer would keep running out of sight (and block that tracker on every phone)
+  if (table === 'trackers') discardExtraTimer(id);
   setState(s => {
     const x = (s[table] as any)[id];
     x.deleted_at = nowIso(); x.updated_at = x.deleted_at; x.updated_by = currentUserId();
@@ -458,6 +470,16 @@ export function restoreEntry(table: Kind, id: string) {
   assertAccess(row.baby_id);
   // updated_by must be the person restoring it: the server refuses changes attributed to someone else
   setState(s => { const x = (s[table] as any)[id]; if (x) { x.deleted_at = null; x.updated_at = nowIso(); x.updated_by = currentUserId(); queue(s, table, x); } });
+}
+
+/** Overlapping entries merged into one (see lib/merge.ts): `keep` gets the merged times, the `drop` ids are deleted.
+ *  Returns an Undo that puts everything back as it was. */
+export function saveMerged(table: 'feeds' | 'sleeps' | 'extras', keep: any, merged: any, drop: string[]) {
+  const idf = idField[table];
+  const before = { ...(state[table] as any)[keep[idf]] ?? keep };
+  upsertEntry(table, { ...merged, [idf]: keep[idf], baby_id: keep.baby_id });
+  for (const id of drop) deleteEntry(table, id);
+  return () => { upsertEntry(table, before); for (const id of drop) restoreEntry(table, id); };
 }
 
 export const live = <T extends { deleted_at?: string | null; baby_id: string }>(rec: Record<string, T>, baby_id: string) =>
@@ -491,6 +513,10 @@ function closeSegment(t: RunningTimer, at = Date.now()) {
   const secs = Math.max(0, (at - new Date(t.segment_started_at).getTime()) / 1000);
   if (t.side === 'left') t.left_seconds += secs; else if (t.side === 'right') t.right_seconds += secs; else t.unsided_seconds += secs;
   t.segment_started_at = null;
+}
+/** The earliest moment a running timer can have ended without dropping time it already counted. */
+export function earliestTimerEnd(t: RunningTimer): number {
+  return t.segment_started_at ? Date.parse(t.segment_started_at) : Date.parse(t.started_at) + (t.left_seconds + t.right_seconds + t.unsided_seconds) * 1000;
 }
 export function feedTimerTotals(ft: RunningTimer, now = Date.now()) {
   let { left_seconds: l, right_seconds: r, unsided_seconds: u } = ft;
@@ -531,12 +557,12 @@ function adoptDeviceTimers(s: any) {
 
 /** Applies a tap to this device's copy of the timer and queues it for the server. Does nothing if the timer
  *  has already finished here (the screen may be a moment behind another caregiver). */
-function timerTap(timer_id: string | undefined, kind: TimerActionKind, change: (t: RunningTimer, at: string) => boolean | void, extra: Partial<SleepAction> = {}) {
+function timerTap(timer_id: string | undefined, kind: TimerActionKind, change: (t: RunningTimer, at: string) => boolean | void, extra: Partial<SleepAction> = {}, atIso?: string) {
   const cur = timer_id ? state.timers[timer_id] : null;
   if (!cur || cur.ended_at) return false;
   let done = false;
   setState(s => {
-    const t = s.timers[cur.timer_id]; const at = nowIso();
+    const t = s.timers[cur.timer_id]; const at = atIso ?? nowIso();
     if (change(t, at) === false) return;
     t.updated_by = currentUserId(); t.updated_at = at;
     queue(s, 'timers', t, { kind, at, ...extra });
@@ -557,9 +583,10 @@ const resumeTimer = (id?: string) => timerTap(id, 'resume', (t, at) => { if (t.s
 const discardTimer = (id?: string) => timerTap(id, 'discard', (t, at) => { closeSegment(t, Date.parse(at)); t.ended_at = at; t.end_kind = 'discarded'; });
 /** Stops a timer and saves its entry. Queued as one Stop (with the entry's id) followed by the entry itself, so if
  *  another caregiver's Stop reached the server first, this entry is dropped instead of saving the same feed twice. */
-function stopTimer(id: string, table: 'feeds' | 'extras', entry: any): string | null {
+/** `endAt`: when it really ended ("Finished earlier"); default now. */
+function stopTimer(id: string, table: 'feeds' | 'extras', entry: any, endAt?: string): string | null {
   const entry_id = uuid();
-  const ok = timerTap(id, 'stop', (t, at) => { closeSegment(t, Date.parse(at)); t.ended_at = at; t.end_kind = 'saved'; t.entry_id = entry_id; }, { entry_id });
+  const ok = timerTap(id, 'stop', (t, at) => { closeSegment(t, Date.parse(at)); t.ended_at = at; t.end_kind = 'saved'; t.entry_id = entry_id; }, { entry_id }, endAt);
   if (!ok) return null;
   return upsertEntry(table, { ...entry, [idField[table]]: entry_id });
 }
@@ -575,8 +602,8 @@ export function switchFeedSide(baby_id: string, side: 'left' | 'right' | null) {
 }
 export function discardFeedTimer(baby_id: string) { discardTimer(feedTimerOf(baby_id)?.timer_id); }
 /** Stops the breastfeeding timer and saves the feed. Null if the timer had already finished on this device. */
-export function stopFeedTimer(baby_id: string, feed: Partial<FeedingEntry>) {
-  const t = feedTimerOf(baby_id); return t ? stopTimer(t.timer_id, 'feeds', feed) : null;
+export function stopFeedTimer(baby_id: string, feed: Partial<FeedingEntry>, endAt?: string) {
+  const t = feedTimerOf(baby_id); return t ? stopTimer(t.timer_id, 'feeds', feed, endAt) : null;
 }
 
 // ---------------- Sleep timer (persisted as an active SleepEntry) ----------------
@@ -616,9 +643,16 @@ function endedAt(e: SleepEntry, at: string): SleepEntry {
   done.duration_seconds = Math.round(sleepElapsed(done));
   return done;
 }
-export function stopSleep(e: SleepEntry) {
+/** A sleep timer can't run past 24 hours: after that it can only be discarded and entered by hand. */
+export const SLEEP_TIMER_MAX_MS = 24 * 3600000;
+export const sleepTimerTooLong = (e: SleepEntry, now = Date.now()) => !e.end_datetime && now - new Date(e.start_datetime).getTime() > SLEEP_TIMER_MAX_MS;
+/** `endAt`: when baby really woke ("Woke up earlier"); default now. */
+export function stopSleep(e: SleepEntry, endAt?: string) {
   e = current(e); if (e.status === 'completed' || e.deleted_at) return e;
-  const t = nowIso();
+  const t = endAt ?? nowIso();
+  if (Date.parse(t) - Date.parse(e.start_datetime) > SLEEP_TIMER_MAX_MS) throw new Error('This sleep timer has run for more than 24 hours. Enter the real times instead.');
+  if (endAt && Date.parse(endAt) <= Date.parse(e.start_datetime)) throw new Error('Wake-up time must be after the sleep started.');
+  if (endAt && Date.parse(endAt) > Date.now() + 60000) throw new Error('Wake-up time can’t be in the future.');
   const done = endedAt(e, t);
   upsertEntry('sleeps', done, { kind: 'stop', at: t });
   return done;
@@ -805,6 +839,33 @@ export function requireReauth(message: string) {
 }
 export const unsyncedCount = (s: State = state) => s.outbox.length + (s.syncFailed?.length ?? 0);
 
+// ---------------- Sync status shown on Home (not persisted) ----------------
+// 'updating': this phone's copy is more than STALE_MS old and a sync is under way — Home fades the cards and holds the
+// sleep timer until it finishes. 'failed': that sync didn't finish within UPDATE_TIMEOUT_MS (or failed). 'idle': fresh.
+export const STALE_MS = 20_000; // the app syncs every 15 s while open, so older than this means at least one check was missed
+export const UPDATE_TIMEOUT_MS = 8_000;
+export type SyncPhase = 'idle' | 'updating' | 'failed';
+let syncPhase: SyncPhase = 'idle';
+export function setSyncPhase(p: SyncPhase) { if (syncPhase !== p) { syncPhase = p; emit(); } }
+export const getSyncPhase = () => syncPhase;
+export const useSyncPhase = () => useSyncExternalStore(subscribe, getSyncPhase, getSyncPhase);
+export const isStale = (s: State = state, now = Date.now()) => !s.lastSyncedAt || now - new Date(s.lastSyncedAt).getTime() > STALE_MS;
+
+/** Entries on this phone the server doesn't have yet: `waiting` (in the outbox) and `failed` (refused, kept for retry),
+ *  keyed by entry id, with when each was queued. A finished feed or extras timer counts for the entry it saves. */
+export function unsyncedEntries(s: State = state) {
+  const waiting = new Map<string, number>(); const failed = new Set<string>();
+  const ids = (o: OutboxOp) => {
+    const out: string[] = [];
+    if (o.table === 'timers') { if (o.action && (o.action as any).entry_id) out.push((o.action as any).entry_id); }
+    else { const f = (idField as Record<string, string>)[o.table]; const id = f && o.row?.[f]; if (id) out.push(id); }
+    return out;
+  };
+  for (const o of s.outbox) for (const id of ids(o)) { const t = new Date(o.queued_at).getTime(); waiting.set(id, Math.min(waiting.get(id) ?? t, t)); }
+  for (const o of s.syncFailed || []) for (const id of ids(o)) failed.add(id);
+  return { waiting, failed };
+}
+
 // ---------------- Timers for "How long" extra trackers (shared, see above) ----------------
 export type ExtraTimer = RunningTimer;
 export function extraTimerSeconds(t: RunningTimer, now = Date.now()) {
@@ -881,4 +942,15 @@ export function requeueBaby(baby_id: string) {
     for (const tb of ['trackers', ...ENTRY_TABLES] as const) for (const r of Object.values(s[tb] as Record<string, any>)) if (r.baby_id === baby_id) queue(s, tb, r);
     orderOutbox(s);
   });
+}
+
+/** The other people who follow this baby, for sync messages. `name` (first name) is set only when there's exactly
+ *  one other caregiver: with two or more, messages say "other caregivers" instead of listing everyone. */
+export function otherCaregivers(baby_id: string, s: State = state): { count: number; name: string | null } {
+  const me = currentUserId();
+  const ids = [...new Set(Object.values(s.access)
+    .filter(a => a.baby_id === baby_id && a.invitation_status === 'accepted' && a.user_id && a.user_id !== me)
+    .map(a => a.user_id!))];
+  const name = ids.length === 1 ? s.users[ids[0]]?.display_name?.trim().split(/\s+/)[0] || null : null;
+  return { count: ids.length, name };
 }

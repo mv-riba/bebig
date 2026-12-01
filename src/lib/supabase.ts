@@ -8,8 +8,10 @@
 //   hadn't seen it yet.
 // Row-level security in the database is the source of truth for access control.
 import { config } from './config';
-import { getState, setState, subscribe, setRemoteAuth, currentUserId, adoptRemoteUser, retryFailedSync, setInitialPullDone, requireReauth, mergeBabyInto, requeueBaby, myPrefs, setPlusStatus, setPausedBabies, forgetBabyLocally, applySleepResult, applyTimerResult, pruneFinishedTimers, type Table, type OutboxOp, type SleepResult, type TimerResult } from './store';
+import { fetchAllPages } from './pull-pages';
+import { getState, setState, subscribe, setRemoteAuth, currentUserId, adoptRemoteUser, retryFailedSync, setInitialPullDone, requireReauth, mergeBabyInto, requeueBaby, myPrefs, setPlusStatus, setPausedBabies, forgetBabyLocally, applySleepResult, applyTimerResult, pruneFinishedTimers, setSyncPhase, getSyncPhase, isStale, UPDATE_TIMEOUT_MS, type Table, type OutboxOp, type SleepResult, type TimerResult } from './store';
 import type { PlusStatus } from './plans';
+import { fetchWithTimeout, isTimeout } from './net';
 import type { User } from './types';
 
 const URL_ = config.supabaseUrl.replace(/\/$/, '');
@@ -21,10 +23,19 @@ let auth: AuthSession | null = (() => { try { return JSON.parse(localStorage.get
 const saveAuth = (s: AuthSession | null) => { auth = s; s ? localStorage.setItem(AUTH_KEY, JSON.stringify(s)) : localStorage.removeItem(AUTH_KEY); };
 
 async function gotrue(path: string, body: any) {
-  const r = await fetch(`${URL_}/auth/v1/${path}`, { method: 'POST', headers: { apikey: KEY, 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+  const r = await fetchWithTimeout(`${URL_}/auth/v1/${path}`, { method: 'POST', headers: { apikey: KEY, 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
   const j = await r.json().catch(() => ({}));
-  if (!r.ok) throw new Error(j.error_description || j.msg || j.message || 'Authentication failed');
+  if (!r.ok) throw new Error(weakPasswordMessage(j) || j.error_description || j.msg || j.message || 'Authentication failed');
   return j;
+}
+// Supabase's own weak-password text lists every allowed character; show a short, friendly line instead.
+export function weakPasswordMessage(j: any): string | null {
+  if (j?.error_code !== 'weak_password' && j?.code !== 'weak_password') return null;
+  const reasons: string[] = j.weak_password?.reasons || [];
+  if (reasons.includes('pwned')) return 'This password has appeared in a data leak. Please choose a different one.';
+  if (reasons.includes('characters')) return 'Password must be at least 8 characters, include upper and lower case letters, a number, and a symbol.';
+  if (reasons.includes('length')) return 'Password must be at least 8 characters, include upper and lower case letters, a number, and a symbol.';
+  return 'Please choose a stronger password.';
 }
 // CAPTCHA token for sign-up, sign-in and password reset; Supabase Auth verifies it with Turnstile (single use)
 const captcha = (t?: string) => t ? { gotrue_meta_security: { captcha_token: t } } : {};
@@ -35,6 +46,7 @@ function confirmAccountFromLink(user: { id: string; email: string }): boolean {
   const current = auth ? `\n\nYou'll be signed out of ${auth.user.email} on this device.` : '';
   return confirm(`Continue in Bebig as ${user.email}?${current}\n\nOnly continue if this is your email address.`);
 }
+let recovery: { email: string; s: AuthSession } | null = null; // see resetWithCode
 function toSession(j: any): AuthSession { return { access_token: j.access_token, refresh_token: j.refresh_token, expires_at: Date.now() + (j.expires_in ?? 3600) * 1000, user: j.user }; }
 
 // Refresh tokens are single-use (Supabase rotates them). Refreshing must therefore happen exactly once:
@@ -76,7 +88,7 @@ async function token(): Promise<string> {
 }
 
 async function rest(method: string, path: string, body?: any, prefer?: string) {
-  const r = await fetch(`${URL_}/rest/v1/${path}`, {
+  const r = await fetchWithTimeout(`${URL_}/rest/v1/${path}`, {
     method, headers: { apikey: KEY, Authorization: `Bearer ${await token()}`, 'Content-Type': 'application/json', ...(prefer ? { Prefer: prefer } : {}) },
     body: body === undefined ? undefined : JSON.stringify(body),
   });
@@ -175,27 +187,40 @@ async function push() {
 const cursorKey = 'bebig:cursors';
 const cursors: Record<string, string> = (() => { try { return JSON.parse(localStorage.getItem(cursorKey) || '{}'); } catch { return {}; } })();
 const tableErrors: Partial<Record<Table, string>> = {};
-async function pull() {
-  if (!auth || !navigator.onLine) return;
+/** True when every table was read to the end; false when one still has more (the caller syncs again straight away). */
+async function pull(): Promise<boolean> {
+  if (!auth || !navigator.onLine) return true;
   const me = auth.user.id;
-  const profiles = await rest('GET', 'profiles?select=user_id,email,display_name,created_at,updated_at') as User[];
-  const results: Partial<Record<Table, any[]>> = {};
-  for (const t of Object.keys(REMOTE) as Table[]) {
-    const since = cursors[t] ? `&server_updated_at=gt.${encodeURIComponent(new Date(new Date(cursors[t]).getTime() - 5 * 60000).toISOString())}` : '';
-    let rows: any[];
-    try { rows = await rest('GET', `${REMOTE[t].table}?select=*${since}&order=server_updated_at.asc&limit=5000`) as any[]; }
+  let complete = true;
+  // All tables at once: one after another took several seconds on a phone, during which Home showed old data.
+  // Each table is read in pages (see pull-pages.ts): one request returns at most the project's Max rows.
+  const fetchTable = async (t: Table): Promise<any[] | undefined> => {
+    try {
+      const r = await fetchAllPages(q => rest('GET', q) as Promise<any[]>, REMOTE[t].table, REMOTE[t].id, cursors[t]);
+      if (!r.complete) complete = false;
+      delete tableErrors[t]; return r.rows;
+    }
     catch (e: any) {
       // one table failing (e.g. a database update not applied yet) must not stop everything else syncing
-      if (e.status === 401 || !navigator.onLine) throw e;
-      if (t === 'timers' && e.status === 404) continue; // migration 0008 not applied yet: timers stay on each device
-      tableErrors[t] = e.message; continue;
+      if (e.status === 401 || !navigator.onLine || isTimeout(e)) throw e; // a stuck connection: fail this sync and try again
+      if (t === 'timers' && e.status === 404) return undefined; // migration 0008 not applied yet: timers stay on each device
+      tableErrors[t] = e.message; return undefined;
     }
-    delete tableErrors[t];
+  };
+  const tables = Object.keys(REMOTE) as Table[];
+  const [profiles, visibleRows, ...rowsByTable] = await Promise.all([
+    rest('GET', 'profiles?select=user_id,email,display_name,created_at,updated_at') as Promise<User[]>,
+    // full id list of babies we can see (detect revoked access / deleted babies)
+    rest('GET', 'baby_profiles?select=baby_id') as Promise<any[]>,
+    ...tables.map(fetchTable),
+  ]);
+  const results: Partial<Record<Table, any[]>> = {};
+  tables.forEach((t, i) => {
+    const rows = rowsByTable[i]; if (!rows) return;
     results[t] = rows;
     if (rows.length) cursors[t] = rows[rows.length - 1].server_updated_at;
-  }
-  // full id list of babies we can see (detect revoked access / deleted babies)
-  const visible = new Set(((await rest('GET', 'baby_profiles?select=baby_id')) as any[]).map(r => r.baby_id));
+  });
+  const visible = new Set(visibleRows.map(r => r.baby_id));
   localStorage.setItem(cursorKey, JSON.stringify(cursors));
   setState(s => {
     for (const p of profiles) s.users[p.user_id] = { ...s.users[p.user_id], ...p };
@@ -226,8 +251,10 @@ async function pull() {
     // (only babies the server has confirmed before — never a local one that hasn't reached the server yet)
     for (const id of Object.keys(s.babies)) if (!visible.has(id) && !pendingIds.has(id) && (s.babies[id] as any).server_updated_at) forgetBabyLocally(s, id, me);
     pruneFinishedTimers(s);
-    s.lastSyncedAt = new Date().toISOString();
+    // "Up to date" only once every page is in, so a first sync with a long history doesn't show the tick too early
+    if (complete) s.lastSyncedAt = new Date().toISOString();
   }, false);
+  return complete;
 }
 
 // ---------- realtime ----------
@@ -283,13 +310,41 @@ function repairLocalOnlyBabies() {
     if (target) mergeBabyInto(b.baby_id, target.baby_id); else requeueBaby(b.baby_id);
   }
 }
-async function cycle() {
+// One sync at a time. Opening the app used to start two or three full syncs at once (screen shown again, live-update
+// connection, 15-s timer), which made catching up slower. A request made while one runs is done once right after it.
+let running: Promise<void> | null = null; let again = false;
+let updateTimer: any = null; let retryTimer: any = null;
+function cycle(): Promise<void> {
+  if (running) { again = true; return running; }
+  running = (async () => {
+    do { again = false; await cycleOnce(); } while (again);
+  })().finally(() => { running = null; });
+  return running;
+}
+async function cycleOnce() {
+  // This phone's copy is old (it missed at least one regular check, e.g. the app was closed): show "Updating…" on Home
+  // until this sync is done, and "Couldn't update" if it takes longer than UPDATE_TIMEOUT_MS.
+  const stale = !!auth && navigator.onLine && isStale();
+  if (stale && getSyncPhase() === 'idle') {
+    setSyncPhase('updating');
+    clearTimeout(updateTimer);
+    updateTimer = setTimeout(() => { if (getSyncPhase() === 'updating') setSyncPhase('failed'); }, UPDATE_TIMEOUT_MS);
+  }
+  let pulled = false;
   try {
-    await push(); await pull(); repairLocalOnlyBabies(); setInitialPullDone(true); await push(); await refreshPlus();
+    await push(); pulled = !!auth && navigator.onLine; const complete = await pull(); if (complete) { repairLocalOnlyBabies(); setInitialPullDone(true); } else { pulled = false; again = true; } await push(); await refreshPlus(); // not complete: more to fetch, so go again before showing "up to date"
     const te = Object.entries(tableErrors);
     syncError = te.length ? `Some data couldn’t sync (${te.map(([t]) => t).join(', ')}): ${te[0][1]}` : null;
+    if (pulled) { clearTimeout(updateTimer); setSyncPhase('idle'); }
   }
-  catch (e: any) { console.warn('sync', e); syncError = navigator.onLine ? (e?.message || 'Sync failed') : 'Offline'; if (!navigator.onLine) setInitialPullDone(true); }
+  catch (e: any) {
+    console.warn('sync', e); syncError = navigator.onLine ? (e?.message || 'Sync failed') : 'Offline'; if (!navigator.onLine) setInitialPullDone(true);
+    if (getSyncPhase() === 'updating') { clearTimeout(updateTimer); setSyncPhase('failed'); }
+    // No answer in time (usually a dead connection after waking up or changing network): try again in a second
+    // rather than waiting for the next 15-s check. Each try takes up to HEADERS_TIMEOUT_MS, so this can't spin.
+    if (isTimeout(e)) { clearTimeout(retryTimer); retryTimer = setTimeout(() => cycle(), 1000); }
+  }
+  if (!navigator.onLine && getSyncPhase() !== 'idle') { clearTimeout(updateTimer); setSyncPhase('idle'); } // offline has its own banner
   setState(() => {}, false);
 }
 export const syncNow = () => cycle();
@@ -306,8 +361,26 @@ export function startRemoteSync() {
       const j = await gotrue('token?grant_type=password', { email, password, ...captcha(captchaToken) }); saveAuth(toSession(j));
       return { user_id: j.user.id, email: j.user.email, display_name: j.user.user_metadata?.display_name || email.split('@')[0] };
     },
-    async reset(email, captchaToken) { await gotrue('recover', { email, ...captcha(captchaToken) }); },
-    async signOut() { stopRealtime(); try { await fetch(`${URL_}/auth/v1/logout`, { method: 'POST', headers: { apikey: KEY, Authorization: `Bearer ${auth?.access_token}` } }); } catch { /* offline */ } saveAuth(null); localStorage.removeItem(cursorKey); for (const k of Object.keys(cursors)) delete cursors[k]; },
+    async reset(email, captchaToken) { recovery = null; await gotrue('recover', { email, ...captcha(captchaToken) }); },
+    // The reset email carries a 6-digit code typed into the app, so the user never has to leave the app (links from
+    // a mail app often open in the browser instead of the installed Android app). A verified code is single use:
+    // keep its session so a rejected password (too weak, same as before) can be retried without a new code.
+    async resetWithCode(email, code, password) {
+      if (!recovery || recovery.email !== email || recovery.s.expires_at < Date.now() + 30000) {
+        try { recovery = { email, s: toSession(await gotrue('verify', { type: 'recovery', email, token: code.replace(/\s/g, '') })) }; }
+        catch { throw new Error('That code is wrong or has expired. Check the latest email from Bebig, or send a new code.'); }
+      }
+      const r = await fetchWithTimeout(`${URL_}/auth/v1/user`, { method: 'PUT', headers: { apikey: KEY, Authorization: `Bearer ${recovery.s.access_token}`, 'Content-Type': 'application/json' }, body: JSON.stringify({ password }) });
+      const j = await r.json().catch(() => ({}));
+      if (!r.ok) {
+        if (j?.error_code === 'same_password' || j?.code === 'same_password') throw new Error('That’s your current password. Choose a different one, or go back and sign in with it.');
+        throw new Error(weakPasswordMessage(j) || 'Your password couldn’t be changed. Please try again.');
+      }
+      const s = recovery.s; recovery = null;
+      saveAuth(s);
+      return { user_id: s.user.id, email: s.user.email, display_name: s.user.user_metadata?.display_name || s.user.email.split('@')[0] };
+    },
+    async signOut() { stopRealtime(); try { await fetchWithTimeout(`${URL_}/auth/v1/logout`, { method: 'POST', headers: { apikey: KEY, Authorization: `Bearer ${auth?.access_token}` } }); } catch { /* offline */ } saveAuth(null); localStorage.removeItem(cursorKey); for (const k of Object.keys(cursors)) delete cursors[k]; },
     async deleteAccount() { await rest('POST', 'rpc/delete_my_account', {}); saveAuth(null); },
     async updateName(display_name) { await rest('PATCH', `profiles?user_id=eq.${auth!.user.id}`, { display_name: display_name.slice(0, 80) }, 'return=minimal'); },
     async leaveBaby(baby_id) {
@@ -324,16 +397,16 @@ export function startRemoteSync() {
   if (q.get('token_hash') && q.get('type')) {
     const token_hash = q.get('token_hash')!, type = q.get('type')!;
     history.replaceState(null, '', location.pathname);
-    fetch(`${URL_}/auth/v1/verify`, { method: 'POST', headers: { apikey: KEY, 'Content-Type': 'application/json' }, body: JSON.stringify({ token_hash, type }) })
+    fetchWithTimeout(`${URL_}/auth/v1/verify`, { method: 'POST', headers: { apikey: KEY, 'Content-Type': 'application/json' }, body: JSON.stringify({ token_hash, type }) })
       .then(async r => { const j = await r.json().catch(() => ({})); if (!r.ok) throw new Error(j.msg || j.error_description || 'expired'); return j; })
       .then(async j => {
         if (!confirmAccountFromLink(j.user)) return;
         const sess = toSession(j); saveAuth(sess);
         if (type === 'recovery' || type === 'invite') {
-          const pw = prompt(type === 'invite' ? 'Welcome to Bebig! Choose a password for your account (at least 8 characters)' : 'Choose a new password (at least 8 characters)');
+          const pw = prompt(type === 'invite' ? 'Welcome to Bebig! Choose a password for your account (at least 8 characters, with upper and lower case letters, a number and a symbol)' : 'Choose a new password (at least 8 characters, with upper and lower case letters, a number and a symbol)');
           if (pw && pw.length >= 8) {
-            const r = await fetch(`${URL_}/auth/v1/user`, { method: 'PUT', headers: { apikey: KEY, Authorization: `Bearer ${sess.access_token}`, 'Content-Type': 'application/json' }, body: JSON.stringify({ password: pw }) });
-            alert(r.ok ? (type === 'invite' ? 'Password set — you’re signed in.' : 'Password updated.') : 'Sorry, the password could not be changed. Please request a new link.');
+            const r = await fetchWithTimeout(`${URL_}/auth/v1/user`, { method: 'PUT', headers: { apikey: KEY, Authorization: `Bearer ${sess.access_token}`, 'Content-Type': 'application/json' }, body: JSON.stringify({ password: pw }) });
+            alert(r.ok ? (type === 'invite' ? 'Password set — you’re signed in.' : 'Password updated.') : 'Sorry, the password could not be changed. Password must be at least 8 characters, include upper and lower case letters, a number, and a symbol. If it already does, request a new link.');
           }
         }
         adoptRemoteUser({ user_id: j.user.id, email: j.user.email, display_name: j.user.user_metadata?.display_name || j.user.email.split('@')[0] });
@@ -347,7 +420,7 @@ export function startRemoteSync() {
     // email confirmation / magic link: sign straight in
     history.replaceState(null, '', location.pathname);
     const at = h.get('access_token')!, rt = h.get('refresh_token') || '', exp = Number(h.get('expires_in') || 3600);
-    fetch(`${URL_}/auth/v1/user`, { headers: { apikey: KEY, Authorization: `Bearer ${at}` } }).then(r => r.ok ? r.json() : Promise.reject())
+    fetchWithTimeout(`${URL_}/auth/v1/user`, { headers: { apikey: KEY, Authorization: `Bearer ${at}` } }).then(r => r.ok ? r.json() : Promise.reject())
       .then(user => { if (!confirmAccountFromLink(user)) return; saveAuth({ access_token: at, refresh_token: rt, expires_at: Date.now() + exp * 1000, user }); adoptRemoteUser({ user_id: user.id, email: user.email, display_name: user.user_metadata?.display_name || user.email.split('@')[0] }); })
       .catch(() => note('Your email is confirmed. Please sign in.'));
   }
@@ -355,9 +428,9 @@ export function startRemoteSync() {
     history.replaceState(null, '', location.pathname);
     const at = h.get('access_token')!;
     setTimeout(async () => {
-      const pw = prompt('Choose a new password (at least 8 characters)');
+      const pw = prompt('Choose a new password (at least 8 characters, with upper and lower case letters, a number and a symbol)');
       if (!pw || pw.length < 8) return alert('Password not changed.');
-      const r = await fetch(`${URL_}/auth/v1/user`, { method: 'PUT', headers: { apikey: KEY, Authorization: `Bearer ${at}`, 'Content-Type': 'application/json' }, body: JSON.stringify({ password: pw }) });
+      const r = await fetchWithTimeout(`${URL_}/auth/v1/user`, { method: 'PUT', headers: { apikey: KEY, Authorization: `Bearer ${at}`, 'Content-Type': 'application/json' }, body: JSON.stringify({ password: pw }) });
       alert(r.ok ? 'Password updated — please sign in.' : 'Sorry, that link has expired. Request a new one.');
     }, 300);
   }
@@ -442,6 +515,21 @@ export async function phraseAnswer(baby_id: string, question: string, verified_a
   } catch { return verified_answer; }
 }
 
+/** Emails a caregiver invitation (send-invite Edge Function). The invitation row must reach the server first, so this
+ *  syncs and retries a few times while the function reports `not_found`. Returns the function's status word. */
+export async function sendInviteEmail(access_id: string): Promise<string> {
+  for (let i = 0; i < 4; i++) {
+    if (i) await new Promise(r => setTimeout(r, 2500));
+    await cycle();
+    try {
+      const r = await fetch(`${URL_}/functions/v1/send-invite`, { method: 'POST', signal: AbortSignal.timeout?.(15000), headers: { apikey: KEY, Authorization: `Bearer ${await token()}`, 'Content-Type': 'application/json' }, body: JSON.stringify({ access_id }) });
+      const j = await r.json().catch(() => ({}));
+      if (j?.status !== 'not_found') return typeof j?.status === 'string' ? j.status : 'failed'; // not deployed yet → 'failed'
+    } catch { return navigator.onLine ? 'failed' : 'offline'; }
+  }
+  return 'not_synced';
+}
+
 /** Side-by-side counts of what this device holds and what the server holds, for troubleshooting sync. */
 export async function diagnostics(): Promise<string> {
   const s = getState(); const me = currentUserId(); const lines: string[] = [];
@@ -466,7 +554,7 @@ export async function diagnostics(): Promise<string> {
           const local = Object.values(s[t] as Record<string, any>).filter(r => r.baby_id === b.baby_id && !r.deleted_at).length;
           let remote = '?';
           try {
-            const r = await fetch(`${URL_}/rest/v1/${REMOTE[t].table}?baby_id=eq.${b.baby_id}&deleted_at=is.null&select=${REMOTE[t].id}`, { headers: { apikey: KEY, Authorization: `Bearer ${await token()}`, Prefer: 'count=exact', Range: '0-0' } });
+            const r = await fetchWithTimeout(`${URL_}/rest/v1/${REMOTE[t].table}?baby_id=eq.${b.baby_id}&deleted_at=is.null&select=${REMOTE[t].id}`, { headers: { apikey: KEY, Authorization: `Bearer ${await token()}`, Prefer: 'count=exact', Range: '0-0' } });
             remote = (r.headers.get('content-range') || '').split('/')[1] || String(r.status);
           } catch (e: any) { remote = 'err'; }
           parts.push(`${t} ${local}/${remote}`);
