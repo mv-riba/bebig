@@ -39,7 +39,7 @@ Every push to `main` runs the tests, builds and deploys.
 
 ## Bebig Plus (freemium)
 
-Logging, partner sync, health notices, growth charts, summaries, 7-day trends, history and export are always free. Plus (one plan per family: it covers every baby the owner's account owns, and everyone who cares for them) adds predictions, AI-phrased answers, more caregivers and, later, long-range trends and a doctor report.
+Logging, partner sync, health notices, growth charts, summaries, 7-day trends, history and export are always free. Plus (one plan per family: it covers every baby the owner's account owns, and everyone who cares for them) adds predictions, AI-phrased answers, more caregivers, a 4-week sleep view with “what’s changed” (Insights → Sleep pattern) and, later, feeding trends and a doctor report.
 
 - Rules: `src/lib/plans.ts` (tested in `tests/plans.test.ts`); UI: `src/ui/plus.tsx`; server: `supabase/migrations/0006_entitlements.sql`.
 - **Early access:** Plus is free for everyone until `app_settings.early_access_until` (set to 1 January 2027 00:00 Helsinki, i.e. `2026-12-31T22:00:00Z`; the 0006 seed was 1 April 2027). Change it in the SQL editor; `earlyAccessUntil` in `bebig.config.json` is only the offline/local-mode fallback.

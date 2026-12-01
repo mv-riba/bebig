@@ -15,7 +15,7 @@ import { dateKey, formatDateKey } from './time';
 export type Feature =
   | 'predictions'      // "Next" tab, next likely events, estimate answers in the assistant
   | 'ai_phrasing'      // LLM-phrased assistant answers (server-enforced, the only real running cost)
-  | 'long_trends'      // 4+ week trends and week-to-week comparisons (coming)
+  | 'long_trends'      // 4-week sleep view + "what's changed" on Insights (built); feeding trends coming
   | 'doctor_report'    // PDF report for doctor and baby check-ups (coming)
   | 'extras'           // extra trackers: bath, congestion and your own (wet nappies stay free)
   | 'extra_caregivers'; // more than one caregiver besides the owner
@@ -24,7 +24,7 @@ export const PLUS_FEATURES: { id: Feature; title: string; text: string; soon?: b
   { id: 'predictions', title: 'Predictions', text: 'Next feed, nap and poo, estimated from your baby’s own rhythm.' },
   { id: 'ai_phrasing', title: 'AI assistant', text: 'Friendly, plain-language answers to questions about your records.' },
   { id: 'extras', title: 'Extra trackers', text: 'Bath, congestion and your own trackers, like vitamin D, drops, pumping or tummy time.' },
-  { id: 'long_trends', title: 'Long-range trends', text: 'How feeding and sleep change over weeks, not just days.', soon: true },
+  { id: 'long_trends', title: 'Long-range trends', text: 'Sleep over the last 4 weeks and what’s changed since then. Feeding trends are coming.' },
   { id: 'doctor_report', title: 'Check-up report', text: 'A tidy PDF summary to share with your doctor or at baby check-ups.', soon: true },
   { id: 'extra_caregivers', title: 'Whole family', text: 'One plan covers all your babies. Add grandparents or a nanny too — without Plus they’re paused, never removed.' },
 ];

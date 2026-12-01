@@ -3,14 +3,15 @@ import { useBaby } from '../ui/hooks';
 import { useNav } from '../ui/nav';
 import { useNow, Segmented, Empty, NotMedicalAdvice } from '../ui/ui';
 import { IMoon, IBottle, IPoo, ISparkle, IChart, IInfo } from '../ui/icons';
-import { buildInsights, EVIDENCE_LABEL } from '../lib/insights';
+import { buildInsights, buildLongSleep, EVIDENCE_LABEL, DAY_HOURS } from '../lib/insights';
+import type { LongSleepReport } from '../lib/insights';
 import { formatDateKey, formatTime, formatMinutesOfDay } from '../lib/time';
 import type { AIInsight } from '../lib/types';
 import { usePlus, PlusLock, PlusBadge, PlusNote, TrialNudge } from '../ui/plus';
 
 const CAT_ICON = { sleep: <IMoon />, feeding: <IBottle />, poo: <IPoo />, overview: <ISparkle /> };
 
-const NIGHT_START = 21, NIGHT_END = 6; // shaded for context only
+const NIGHT_START = DAY_HOURS.end, NIGHT_END = DAY_HOURS.start; // shaded for context only
 
 /** Hour label for the axis: "06" in 24h, "6am" in 12h; 24 is midnight at the end of the day. */
 function hourLabel(h: number, fmt: '24h' | '12h') {
@@ -44,17 +45,56 @@ function Histogram({ data, win, fmt }: { data: number[]; win?: { start_minute: n
   );
 }
 
-function InsightCard({ i, fmt, tz }: { i: AIInsight; fmt: '24h' | '12h'; tz: string }) {
+function InsightCard({ i, fmt, tz, long }: { i: AIInsight; fmt: '24h' | '12h'; tz: string; long?: LongSleepReport }) {
+  const [range, setRange] = useState<'7d' | '4w'>('7d');
+  const plus = usePlus(); const ctx = useBaby();
+  const showRange = !!long && !!i.histogram; // the Sleep pattern card
+  const in4w = showRange && range === '4w';
+  const canLong = !!plus?.can('long_trends');
+  const name = ctx?.baby.name.split(' ')[0] ?? 'your baby';
   return (
     <article className={`card insight ins-${i.category}`}>
-      <header><span className={`ins-ic ic-${i.category}`}>{CAT_ICON[i.category]}</span><h3>{i.title}</h3><span className={`badge ev-${i.evidence_level}`}>{EVIDENCE_LABEL[i.evidence_level]}</span></header>
-      <p>{i.description}</p>
-      {i.histogram && <Histogram data={i.histogram} win={i.histogram_window} fmt={fmt} />}
-      {i.limited_data_note && <p className="muted small"><IInfo size={14} /> {i.limited_data_note}</p>}
-      <footer className="muted tiny">
-        {i.observation_count} observation{i.observation_count === 1 ? '' : 's'} · {i.days_covered} day{i.days_covered === 1 ? '' : 's'} · {formatDateKey(i.date_range_start, 'short')}–{formatDateKey(i.date_range_end, 'short')} · updated {formatTime(i.generated_at, tz, fmt)}
-      </footer>
+      <header><span className={`ins-ic ic-${i.category}`}>{CAT_ICON[i.category]}</span><h3>{i.title}</h3>{!in4w && <span className={`badge ev-${i.evidence_level}`}>{EVIDENCE_LABEL[i.evidence_level]}</span>}</header>
+      {showRange && <Segmented label="Sleep pattern period" value={range} onChange={setRange} options={[{ value: '7d', label: 'Last 7 days' }, { value: '4w', label: <>Last 4 weeks <PlusBadge /></> }]} />}
+      {!in4w && <>
+        <p>{i.description}</p>
+        {i.histogram && <Histogram data={i.histogram} win={i.histogram_window} fmt={fmt} />}
+        {i.limited_data_note && <p className="muted small"><IInfo size={14} /> {i.limited_data_note}</p>}
+        <footer className="muted tiny">
+          {i.observation_count} observation{i.observation_count === 1 ? '' : 's'} · {i.days_covered} day{i.days_covered === 1 ? '' : 's'} · {formatDateKey(i.date_range_start, 'short')}–{formatDateKey(i.date_range_end, 'short')} · updated {formatTime(i.generated_at, tz, fmt)}
+        </footer>
+      </>}
+      {in4w && !canLong && <PlusLock title="The 4-week view is part of Bebig Plus" text={`See ${name}’s sleep over the last 4 weeks, and what’s changed since 4 weeks ago.`} />}
+      {in4w && canLong && long && <LongSleep r={long} fmt={fmt} />}
     </article>
+  );
+}
+
+function LongSleep({ r, fmt }: { r: LongSleepReport; fmt: '24h' | '12h' }) {
+  const c = r.comparison; const p = r.pattern;
+  return (
+    <div className="long-sleep">
+      {r.description && <p>{r.description}</p>}
+      {p.fullDays.length > 0 && <Histogram data={p.histogram} win={p.window} fmt={fmt} />}
+      {r.note && <p className="muted small"><IInfo size={14} /> {r.note}</p>}
+      <h4>What’s changed</h4>
+      {c.summary ? <>
+        <p>{c.summary}</p>
+        <div className="trend-rows">
+          {c.rows.map(x => (
+            <div key={x.id} className="trend-row">
+              <span>{x.label}</span>
+              <span className="trend-vals">
+                <span><em className="muted tiny">4 wks ago</em> {x.format(x.before)}</span>
+                <span><em className="muted tiny">Last 7d</em> <strong>{x.format(x.after)}</strong></span>
+              </span>
+            </div>
+          ))}
+        </div>
+        <p className="muted tiny">Average per day with sleep logged: the last 7 days ({formatDateKey(c.recentStart, 'short')}–{formatDateKey(c.recentEnd, 'short')}) vs. {formatDateKey(c.earlierStart, 'short')}–{formatDateKey(c.earlierEnd, 'short')}. Daytime is {String(DAY_HOURS.start).padStart(2, '0')}:00–{DAY_HOURS.end}:00.</p>
+      </> : <p className="muted small">{c.needs}</p>}
+      <footer className="muted tiny">{p.fullDays.length} day{p.fullDays.length === 1 ? '' : 's'} with sleep · {formatDateKey(r.windowStart, 'short')}–{formatDateKey(r.windowEnd, 'short')}</footer>
+    </div>
   );
 }
 
@@ -63,6 +103,7 @@ export function Insights() {
   const [tab, setTab] = useState<'overview' | 'patterns' | 'predictions' | 'trends'>('overview');
   const [cat, setCat] = useState<'all' | 'sleep' | 'feeding' | 'poo'>('all');
   const rep = useMemo(() => ctx ? buildInsights(ctx.data, ctx.prefs.time_format, now) : null, [ctx, now]);
+  const long = useMemo(() => ctx ? buildLongSleep(ctx.data, ctx.prefs.time_format, now) : undefined, [ctx, now]);
   if (!ctx || !rep || !plus) return null;
   const canPredict = plus.can('predictions');
   const lockedPredictions = <PlusLock title="Predictions are part of Bebig Plus" text={`Plus estimates ${ctx.baby.name.split(' ')[0]}’s next feed, nap and poo from your own records, with how confident each estimate is.`} />;
@@ -82,7 +123,7 @@ export function Insights() {
         <>
           {rep.overview && <div className="card overview"><ISparkle className="spark" /><p>{rep.overview}</p></div>}
           <h2 className="sec-title">Key patterns</h2>
-          {rep.observations.filter(o => ['sleep-nap-window', 'feed-interval', 'poo-frequency'].includes(o.insight_id)).map(i => <InsightCard key={i.insight_id} i={i} fmt={fmt} tz={tz} />)}
+          {rep.observations.filter(o => ['sleep-nap-window', 'feed-interval', 'poo-frequency'].includes(o.insight_id)).map(i => <InsightCard key={i.insight_id} i={i} fmt={fmt} tz={tz} long={long} />)}
           <TrialNudge />
           {rep.predictions.length > 0 && !canPredict && <><h2 className="sec-title">Next likely events <PlusBadge /></h2>{lockedPredictions}</>}
           {rep.predictions.length > 0 && canPredict && <>
@@ -99,7 +140,7 @@ export function Insights() {
       {tab === 'patterns' && (rep.enoughData ? (
         <>
           <div className="chips"> {(['all', 'sleep', 'feeding', 'poo'] as const).map(c => <button key={c} className={`chip ${cat === c ? 'on' : ''}`} aria-pressed={cat === c} onClick={() => setCat(c)}>{c === 'all' ? 'All' : c === 'poo' ? 'Bowel movements' : c[0].toUpperCase() + c.slice(1)}</button>)}</div>
-          {obs.length ? obs.map(i => <InsightCard key={i.insight_id} i={i} fmt={fmt} tz={tz} />) : <Empty title="No patterns here yet" text={rep.needs.find(n => n.toLowerCase().includes(cat === 'poo' ? 'bowel' : cat)) ?? 'Keep logging to see patterns.'} />}
+          {obs.length ? obs.map(i => <InsightCard key={i.insight_id} i={i} fmt={fmt} tz={tz} long={long} />) : <Empty title="No patterns here yet" text={rep.needs.find(n => n.toLowerCase().includes(cat === 'poo' ? 'bowel' : cat)) ?? 'Keep logging to see patterns.'} />}
         </>
       ) : notEnough)}
 
