@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
 import { useBaby } from '../ui/hooks';
 import { useNav, Route } from '../ui/nav';
-import { Page, Row, Field, Segmented, useToast, Chip, useConfirm } from '../ui/ui';
+import { Page, Row, Field, Segmented, useToast, Chip, useConfirm, NotMedicalAdvice } from '../ui/ui';
 import { IChevron, IBottle, IUsers, IChart, IExport, ISliders, IShield, ITrash, IEdit, IBell, ICrown } from '../ui/icons';
 import { BabyAvatar } from './Home';
 import {
@@ -65,6 +65,7 @@ export function Settings() {
         <Row icon={<IEdit />} title="Account" sub={me?.email} onClick={go({ name: 'account' })} right={<IChevron />} />
       </div>
       {syncMode() === 'remote' && <SyncRow />}
+      <NotMedicalAdvice small />
       <p className="muted tiny center">Bebig {config.version} · {syncMode() === 'local' ? 'Local mode: data is stored on this device only' : 'Cloud sync on'}</p>
       <p className="muted tiny center"><a className="link" href="https://bebig.mvriba.com/" target="_blank" rel="noopener">Discover more about Bebig</a></p>
       <p className="muted tiny center">Bebig is made by MVR Studios · <span className="nowrap">Business ID 3485332-7</span></p>

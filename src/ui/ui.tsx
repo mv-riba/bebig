@@ -1,5 +1,6 @@
 import React, { createContext, useContext, useEffect, useState, useCallback } from 'react';
 import { IBack, IX } from './icons';
+import { NOTES_MAX } from '../lib/validate';
 
 // ---------- Ticking clock for elapsed times ----------
 export function useNow(intervalMs = 15000) {
@@ -102,17 +103,51 @@ export function Field({ label, hint, children, error }: { label: string; hint?: 
   );
 }
 
-export function Stepper({ value, onChange, step = 1, min = 0, max = 999, unit, label }: { value: number | null; onChange: (v: number | null) => void; step?: number; min?: number; max?: number; unit: string; label: string }) {
+export function NotesField({ value, onChange, hint = '(optional)', placeholder, rows = 3 }: { value: string; onChange: (v: string) => void; hint?: string; placeholder?: string; rows?: number }) {
+  const left = NOTES_MAX - value.length;
+  return (
+    <Field label="Notes" hint={hint}>
+      <textarea rows={rows} placeholder={placeholder} maxLength={NOTES_MAX} value={value} onChange={e => onChange(e.target.value.slice(0, NOTES_MAX))} />
+      {left <= 100 && <span className="muted small notes-count" aria-live="polite">{left === 0 ? `Notes can be up to ${NOTES_MAX} characters` : `${left} characters left`}</span>}
+    </Field>
+  );
+}
+
+/** Number box with − / + buttons. `decimals` allows that many digits after the point (a comma works too). */
+export function Stepper({ value, onChange, step = 1, min = 0, max = 999, unit, label, decimals = 0 }: { value: number | null; onChange: (v: number | null) => void; step?: number; min?: number; max?: number; unit: string; label: string; decimals?: number }) {
+  const round = (n: number) => { const f = 10 ** decimals; return Math.round(n * f) / f; };
+  const parse = (t: string) => (t === '' || t === '.' ? null : Number(t));
+  const [text, setText] = useState(value == null ? '' : String(value));
+  // follow outside changes (− / +, a reset) but keep what's being typed, e.g. "12."
+  useEffect(() => { if (parse(text) !== value) setText(value == null ? '' : String(value)); }, [value]);
+  const typed = (raw: string) => {
+    let t = raw.replace(',', '.');
+    if (decimals > 0) {
+      t = t.replace(/[^\d.]/g, '');
+      const dot = t.indexOf('.');
+      if (dot >= 0) t = t.slice(0, dot + 1) + t.slice(dot + 1).replace(/\./g, '').slice(0, decimals);
+    } else t = t.replace(/[^\d]/g, '');
+    let n = parse(t);
+    if (n != null && n > max) { n = max; t = String(max); }
+    setText(t); onChange(n);
+  };
+  const bump = (by: number) => { const n = round(Math.min(max, Math.max(min, (value ?? 0) + by))); setText(String(n)); onChange(n); };
   return (
     <div className="stepper">
-      <input aria-label={label} inputMode="numeric" value={value ?? ''} placeholder="—" onChange={e => { const v = e.target.value.replace(/[^\d]/g, ''); onChange(v === '' ? null : Math.min(max, Number(v))); }} />
+      <input aria-label={label} inputMode={decimals > 0 ? 'decimal' : 'numeric'} value={text} placeholder="—" onChange={e => typed(e.target.value)} />
       <span className="stepper-unit">{unit}</span>
-      <button type="button" className="round-btn" aria-label={`Decrease ${label}`} onClick={() => onChange(Math.max(min, (value ?? 0) - step))}>−</button>
-      <button type="button" className="round-btn" aria-label={`Increase ${label}`} onClick={() => onChange(Math.min(max, (value ?? 0) + step))}>+</button>
+      <button type="button" className="round-btn" aria-label={`Decrease ${label}`} onClick={() => bump(-step)}>−</button>
+      <button type="button" className="round-btn" aria-label={`Increase ${label}`} onClick={() => bump(step)}>+</button>
     </div>
   );
 }
 
+/** One wording everywhere Bebig says something health-related (Play health policy; keeps Bebig a tracker, not a medical
+ *  device under EU MDR). The Assistant keeps its own short note. */
+export const NOT_MEDICAL_ADVICE = 'Bebig tracks routines and isn’t medical advice. If you’re worried about your baby, contact a healthcare professional.';
+export function NotMedicalAdvice({ small = false }: { small?: boolean }) {
+  return <p className={`muted ${small ? 'tiny center' : 'small'} not-medical`} role="note">{NOT_MEDICAL_ADVICE}</p>;
+}
 export function Empty({ icon, title, text, action }: { icon?: React.ReactNode; title: string; text?: string; action?: React.ReactNode }) {
   return <div className="empty">{icon && <div className="empty-ic">{icon}</div>}<strong>{title}</strong>{text && <p>{text}</p>}{action}</div>;
 }
@@ -139,21 +174,24 @@ export function Wave({ tone = 'sage' }: { tone?: 'sage' | 'peach' | 'lav' }) {
 
 
 // ---------- In-app confirmation dialog (replaces window.confirm/prompt; works in installed PWAs & embedded frames) ----------
-interface ConfirmOpts { title: string; text?: string; ok?: string; cancel?: string; danger?: boolean; typeWord?: string }
-const ConfirmCtx = createContext<(o: ConfirmOpts) => Promise<boolean>>(async () => false);
+/** alt: a third choice between Cancel and OK (e.g. "Keep both"); choosing it resolves to 'alt'. */
+interface ConfirmOpts { title: string; text?: string; ok?: string; cancel?: string; danger?: boolean; typeWord?: string; alt?: string }
+type Answer = boolean | 'alt';
+const ConfirmCtx = createContext<(o: ConfirmOpts) => Promise<Answer>>(async () => false);
 export const useConfirm = () => useContext(ConfirmCtx);
 export function ConfirmProvider({ children }: { children: React.ReactNode }) {
-  const [st, setSt] = useState<(ConfirmOpts & { resolve: (v: boolean) => void }) | null>(null);
+  const [st, setSt] = useState<(ConfirmOpts & { resolve: (v: Answer) => void }) | null>(null);
   const [typed, setTyped] = useState('');
-  const ask = useCallback((o: ConfirmOpts) => new Promise<boolean>(resolve => { setTyped(''); setSt({ ...o, resolve }); }), []);
-  const close = (v: boolean) => { st?.resolve(v); setSt(null); };
+  const ask = useCallback((o: ConfirmOpts) => new Promise<Answer>(resolve => { setTyped(''); setSt({ ...o, resolve }); }), []);
+  const close = (v: Answer) => { st?.resolve(v); setSt(null); };
   return (
     <ConfirmCtx.Provider value={ask}>
       {children}
       <Sheet open={!!st} onClose={() => close(false)} title={st?.title ?? ''}>
         {st?.text && <p className="muted">{st.text}</p>}
         {st?.typeWord && <Field label={`Type ${st.typeWord} to confirm`}><input autoFocus value={typed} onChange={e => setTyped(e.target.value)} /></Field>}
-        <div className="btn-row" style={{ marginTop: 16 }}>
+        {st?.alt && <button className="btn soft block" style={{ marginTop: 16 }} onClick={() => close('alt')}>{st.alt}</button>}
+        <div className="btn-row" style={{ marginTop: st?.alt ? 8 : 16 }}>
           <button className="btn soft" onClick={() => close(false)}>{st?.cancel ?? 'Cancel'}</button>
           <button className={`btn ${st?.danger ? 'danger' : 'primary'}`} disabled={!!st?.typeWord && typed.trim() !== st.typeWord} onClick={() => close(true)}>{st?.ok ?? 'Confirm'}</button>
         </div>
