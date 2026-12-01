@@ -393,6 +393,9 @@ input:disabled { opacity: .6; } textarea { resize: vertical; } input::placeholde
 .tl-sync.failed { color: #8A2E1E; background: #F7DCD6; }
 @media (prefers-reduced-motion: reduce) { .spinner { animation: none; } }
 
+/* shared "not medical advice" line (Insights, Growth, nappy form, Settings) */
+.not-medical { margin-top: 12px; }
+
 /* ---------- Large text (Android "Font size") ----------
    Text can be up to twice its normal size while the screen stays the same width. Rows of fixed
    columns must let their cells shrink below their content, choices wrap onto a second line, and a
