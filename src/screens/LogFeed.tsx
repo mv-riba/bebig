@@ -1,11 +1,16 @@
 import React, { useState, useEffect } from 'react';
-import { Page, Segmented, Chip, Field, Stepper, useToast, useNow, Wave, useConfirm } from '../ui/ui';
+import { Page, Segmented, Chip, Field, NotesField, Stepper, useToast, useNow, Wave, useConfirm } from '../ui/ui';
 import { IBreast, IBottle, IFormula, IPlay, IPause, IStop, ITrash } from '../ui/icons';
+import { useNav, TAB_LABEL } from '../ui/nav';
 import { useBaby } from '../ui/hooks';
-import { upsertEntry, deleteEntry, restoreEntry, startFeedTimer, pauseFeedTimer, resumeFeedTimer, switchFeedSide, discardFeedTimer, feedTimerTotals, getState } from '../lib/store';
-import { toLocalInput, fromLocalInput, formatClock, dayStart, zonedParts } from '../lib/time';
+import { upsertEntry, deleteEntry, restoreEntry, startFeedTimer, pauseFeedTimer, resumeFeedTimer, switchFeedSide, discardFeedTimer, stopFeedTimer, feedTimerTotals, timerStartedBy, getState, live, currentUserId, earliestTimerEnd } from '../lib/store';
+import { StillCheck, NewFeedCheck } from '../ui/still';
+import { similarEntry, similarQuestion } from '../lib/duplicates';
+import { toLocalInput, fromLocalInput, formatClock, formatTime, dayStart, zonedParts } from '../lib/time';
 import type { FeedingEntry, FeedingType } from '../lib/types';
 import { MAX_FEED_SECONDS } from '../lib/validate';
+import { overlappingFeeds, mergeFeeds, feedSpan } from '../lib/merge';
+import { askMerge, applyMerge } from '../ui/overlap';
 
 export const OBSERVATIONS = ['Very hungry', 'Hungry', 'Not very hungry', 'Fell asleep during feeding', 'Difficult feeding', 'Other'];
 
@@ -16,25 +21,30 @@ export function defaultTime(tz: string, onKey?: string) {
   return new Date(dayStart(onKey, tz).getTime() + (p.h * 60 + p.mi) * 60000).toISOString();
 }
 
-export function LogFeed({ entryId, onKey, onDone }: { entryId?: string; onKey?: string; onDone: () => void }) {
-  const ctx = useBaby(); const toast = useToast(); const now = useNow(1000); const confirm = useConfirm();
+export function LogFeed({ entryId, draftId, onKey, onDone }: { entryId?: string; draftId?: string; onKey?: string; onDone: () => void }) {
+  const ctx = useBaby(); const nav = useNav(); const toast = useToast(); const now = useNow(1000); const confirm = useConfirm();
   const existing: FeedingEntry | undefined = entryId ? getState().feeds[entryId] : undefined;
+  // the starting values: the entry being edited, or one just undone (opened again as a new feed to correct)
+  const seed: FeedingEntry | undefined = existing ?? (draftId ? getState().feeds[draftId] : undefined);
   const pref = ctx?.baby.feeding_preference ?? 'combination';
   const allowed: FeedingType[] = pref === 'breast' ? ['breast'] : pref === 'formula' ? ['formula'] : ['breast', 'expressed', 'formula'];
-  if (existing && !allowed.includes(existing.feeding_type)) allowed.push(existing.feeding_type); // preserve historical types
+  if (seed && !allowed.includes(seed.feeding_type)) allowed.push(seed.feeding_type); // preserve historical types
+  // a breastfeeding timer still running (e.g. the preference was changed to formula meanwhile) must stay reachable
+  const runningFeed = !existing && !!ctx?.feedTimer;
+  if (runningFeed && !allowed.includes('breast')) allowed.unshift('breast');
   const tz = ctx?.baby.timezone ?? 'UTC';
 
-  const [type, setType] = useState<FeedingType>(existing?.feeding_type ?? allowed[0]);
-  const [start, setStart] = useState(toLocalInput(existing?.start_datetime ?? defaultTime(tz, onKey), tz));
-  const [end, setEnd] = useState(existing?.end_datetime && existing.feeding_type !== 'breast' ? toLocalInput(existing.end_datetime, tz) : '');
-  const [durMin, setDurMin] = useState<number | null>(existing?.duration_seconds != null ? Math.round(existing.duration_seconds / 60) : null);
-  const [left, setLeft] = useState<number | null>(existing?.left_duration_seconds != null ? Math.round(existing.left_duration_seconds / 60) : null);
-  const [right, setRight] = useState<number | null>(existing?.right_duration_seconds != null ? Math.round(existing.right_duration_seconds / 60) : null);
+  const [type, setType] = useState<FeedingType>(seed?.feeding_type ?? (runningFeed ? 'breast' : allowed[0]));
+  const [start, setStart] = useState(toLocalInput(seed?.start_datetime ?? defaultTime(tz, onKey), tz));
+  const [end, setEnd] = useState(seed?.end_datetime && seed.feeding_type !== 'breast' ? toLocalInput(seed.end_datetime, tz) : '');
+  const [durMin, setDurMin] = useState<number | null>(seed?.duration_seconds != null ? Math.round(seed.duration_seconds / 60) : null);
+  const [left, setLeft] = useState<number | null>(seed?.left_duration_seconds != null ? Math.round(seed.left_duration_seconds / 60) : null);
+  const [right, setRight] = useState<number | null>(seed?.right_duration_seconds != null ? Math.round(seed.right_duration_seconds / 60) : null);
   const inferSide = (e?: FeedingEntry) => e?.breast_side ?? (e && e.left_duration_seconds && e.right_duration_seconds ? 'both' : e?.left_duration_seconds ? 'left' : e?.right_duration_seconds ? 'right' : null);
-  const [side, setSide] = useState<'left' | 'right' | 'both' | null>(inferSide(existing));
-  const [qty, setQty] = useState<number | null>(existing?.quantity_ml ?? null);
-  const [obs, setObs] = useState<string[]>(existing?.observations ?? []);
-  const [notes, setNotes] = useState(existing?.notes ?? '');
+  const [side, setSide] = useState<'left' | 'right' | 'both' | null>(inferSide(seed));
+  const [qty, setQty] = useState<number | null>(seed?.quantity_ml ?? null);
+  const [obs, setObs] = useState<string[]>(seed?.observations ?? []);
+  const [notes, setNotes] = useState(seed?.notes ?? '');
   const [err, setErr] = useState<string | null>(null);
 
   // keep total in sync with per-side durations when those are used
@@ -45,17 +55,20 @@ export function LogFeed({ entryId, onKey, onDone }: { entryId?: string; onKey?: 
   const timer = !existing && type === 'breast' ? feedTimer : null;
   const totals = timer ? feedTimerTotals(timer, now) : null;
 
-  const save = (fromTimer = false) => {
+  /** endAt: when a timer feed really finished ("Finished earlier"); default now.
+   *  next: start a new timer on this side straight after (the timer was left on from an earlier feed). */
+  const save = async (fromTimer = false, endAt?: string, next?: 'left' | 'right') => {
     setErr(null);
     try {
       let row: Partial<FeedingEntry> = { baby_id: baby.baby_id, feeding_type: type, observations: obs, notes: notes.trim() || null };
       if (existing) row.feed_id = existing.feed_id;
       if (fromTimer && timer) {
-        const t = feedTimerTotals(timer);
+        const endMs = endAt ? Date.parse(endAt) : Date.now();
+        const t = feedTimerTotals(timer, endMs);
         // the database keeps feeds up to 4 hours; a longer timer was almost certainly left running
         if (t.total > MAX_FEED_SECONDS) throw new Error('This timer has run for over 4 hours — it was probably left running. Discard it and enter the feed manually.');
         const sided = t.left + t.right > 0;
-        row = { ...row, start_datetime: timer.started_at, end_datetime: new Date().toISOString(), duration_seconds: Math.round(t.total),
+        row = { ...row, start_datetime: timer.started_at, end_datetime: new Date(endMs).toISOString(), duration_seconds: Math.round(t.total),
           breast_side: t.left > 0 && t.right > 0 ? 'both' : t.left > 0 ? 'left' : t.right > 0 ? 'right' : null,
           left_duration_seconds: sided ? Math.round(t.left) : null, right_duration_seconds: sided ? Math.round(t.right) : null, quantity_ml: null };
       } else {
@@ -78,9 +91,32 @@ export function LogFeed({ entryId, onKey, onDone }: { entryId?: string; onKey?: 
           if (end) { const e = fromLocalInput(end, tz); if (new Date(e) <= new Date(s)) throw new Error('End time must be after the start time.'); row.end_datetime = e; } else row.end_datetime = null;
         }
       }
-      const id = upsertEntry('feeds', row);
-      if (fromTimer) discardFeedTimer(baby.baby_id);
-      toast(existing ? 'Feed updated' : 'Feed saved', existing ? undefined : { label: 'Undo', run: () => deleteEntry('feeds', id) });
+      // saved over the time of a feed already logged (e.g. a new timer's start moved back before the last one ended):
+      // really one feed, so offer to merge them
+      let askedOverlap = false;
+      if (!fromTimer) {
+        const others = overlappingFeeds({ ...row, feed_id: existing?.feed_id }, live(getState().feeds, baby.baby_id));
+        if (others.length) {
+          const choice = await askMerge(confirm, 'feed', others.map(o => { const [a, b] = feedSpan(o)!; return { start: new Date(a).toISOString(), end: new Date(b).toISOString() }; }), tz, ctx.prefs.time_format);
+          if (choice === 'cancel') return;
+          if (choice === 'merge') {
+            const undo = applyMerge('feeds', others, existing?.feed_id, { ...mergeFeeds([...others, row]), baby_id: baby.baby_id });
+            toast('Feeds merged into one', { label: 'Undo', run: undo });
+            onDone(); return;
+          }
+          askedOverlap = true;
+        }
+      }
+      // another caregiver (or you) may have logged this feed already, e.g. both phones at once or one offline
+      if (!fromTimer && !existing && !askedOverlap) {
+        const s = getState(); const like = similarEntry({ kind: 'feed', e: row as FeedingEntry }, live(s.feeds, baby.baby_id).map(e => ({ kind: 'feed' as const, e })), tz);
+        if (like && !(await confirm(similarQuestion(like, `a ${row.feeding_type === 'breast' ? 'breastfeed' : row.feeding_type === 'formula' ? 'formula feed' : 'feed of expressed milk'}`, formatTime((like.e as FeedingEntry).start_datetime, tz, s.prefs[currentUserId() ?? '']?.time_format), s.users, currentUserId())))) return;
+      }
+      // from the timer: saved together with the Stop, so two caregivers stopping it can't save the feed twice
+      const id = fromTimer ? stopFeedTimer(baby.baby_id, row, endAt) : upsertEntry('feeds', row);
+      if (!id) throw new Error('This timer has already been stopped.');
+      if (next) { startFeedTimer(baby.baby_id, next); toast(`Earlier feed saved. New feed started on the ${next}.`); return; }
+      toast(existing ? 'Feed updated' : 'Feed saved', existing ? undefined : { label: 'Undo', run: () => { deleteEntry('feeds', id); nav.push({ name: 'feed', draftId: id }); } });
       onDone();
     } catch (e: any) { setErr(e.message); }
   };
@@ -92,7 +128,7 @@ export function LogFeed({ entryId, onKey, onDone }: { entryId?: string; onKey?: 
   ].filter(o => allowed.includes(o.value));
 
   return (
-    <Page title={existing ? 'Edit Feed' : 'Add Feed'} onCancel={onDone} className="form-page"
+    <Page title={timer ? 'Feed' : existing ? 'Edit Feed' : 'Add Feed'} onCancel={timer ? undefined : onDone} onBack={timer ? onDone : undefined} backLabel={TAB_LABEL[nav.tab]} className="form-page"
       right={existing ? <button className="icon-btn danger" aria-label="Delete feed" onClick={() => { deleteEntry('feeds', existing.feed_id); toast('Feed deleted', { label: 'Undo', run: () => restoreEntry('feeds', existing.feed_id) }); onDone(); }}><ITrash /></button> : null}>
       {typeOpts.length > 1 && <Segmented size="lg" label="Feeding type" value={type} onChange={v => { if (!timer) setType(v); }} options={typeOpts} />}
 
@@ -109,8 +145,21 @@ export function LogFeed({ entryId, onKey, onDone }: { entryId?: string; onKey?: 
             </>
           ) : (
             <>
+              <NewFeedCheck key={timer.timer_id} timer={timer} startedBy={timerStartedBy(timer)} earliestEnd={earliestTimerEnd(timer)} tz={tz} fmt={ctx.prefs.time_format} now={now}
+                onNewFeed={(iso, next) => {
+                  if (feedTimerTotals(timer, Date.parse(iso)).total > MAX_FEED_SECONDS) throw new Error('A feed can be at most 4 hours. Choose an earlier end, or discard the timer and enter the feed by hand.');
+                  save(true, iso, next);
+                }}>
+                <StillCheck kind="feed" id={timer.timer_id} startedAt={timer.started_at} earliestEnd={earliestTimerEnd(timer)} tz={tz} fmt={ctx.prefs.time_format} now={now}
+                  onEnded={iso => {
+                    // checked here so the message shows in the card, next to the time that needs changing
+                    if (feedTimerTotals(timer, Date.parse(iso)).total > MAX_FEED_SECONDS) throw new Error('A feed can be at most 4 hours. Choose an earlier end, or discard the timer and enter the feed by hand.');
+                    save(true, iso);
+                  }} />
+              </NewFeedCheck>
               <div className="timer-big" aria-live="off">{formatClock(totals!.total)}</div>
               <div className="muted small">{timer.segment_started_at ? 'Running' : 'Paused'}{timer.side ? ` · ${timer.side} side` : ''}{totals!.left + totals!.right > 0 ? ` · L ${formatClock(totals!.left)} · R ${formatClock(totals!.right)}` : ''}</div>
+              {timerStartedBy(timer) && <div className="muted small">Started by {timerStartedBy(timer)} · {formatTime(timer.started_at, tz, ctx.prefs.time_format)}</div>}
               <Segmented label="Breast side" value={timer.side} onChange={v => switchFeedSide(baby.baby_id, v)} options={[{ value: 'left', label: 'Left' }, { value: 'right', label: 'Right' }]} />
               <div className="btn-row">
                 {timer.segment_started_at
@@ -144,7 +193,7 @@ export function LogFeed({ entryId, onKey, onDone }: { entryId?: string; onKey?: 
             </>
           ) : (
             <>
-              <Field label="Quantity"><Stepper label="quantity" value={qty} onChange={setQty} step={10} max={500} unit="ml" /></Field>
+              <Field label="Quantity"><Stepper label="quantity" value={qty} onChange={setQty} step={10} max={500} unit="ml" decimals={1} /></Field>
               <Field label="End time" hint="(optional)"><input type="datetime-local" value={end} onChange={e => setEnd(e.target.value)} /></Field>
             </>
           )}
@@ -154,7 +203,7 @@ export function LogFeed({ entryId, onKey, onDone }: { entryId?: string; onKey?: 
       <Field label="How was it?" hint="(optional)">
         <div className="chips">{OBSERVATIONS.map(o => <Chip key={o} on={obs.includes(o)} onClick={() => setObs(obs.includes(o) ? obs.filter(x => x !== o) : [...obs, o])}>{o}</Chip>)}</div>
       </Field>
-      <Field label="Notes" hint="(optional)"><textarea rows={3} placeholder="e.g. very hungry, fell asleep…" value={notes} onChange={e => setNotes(e.target.value)} /></Field>
+      <NotesField value={notes} onChange={setNotes} placeholder="e.g. very hungry, fell asleep…" />
       {err && <div className="alert error" role="alert">{err}</div>}
       {!timer && <button className="btn primary block" onClick={() => save(false)}>{existing ? 'Save changes' : 'Save Feed'}</button>}
       <Wave tone="peach" />

@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
 import { useBaby } from '../ui/hooks';
 import { useNav, Route } from '../ui/nav';
-import { Page, Row, Field, Segmented, useToast, Chip, useConfirm } from '../ui/ui';
+import { Page, Row, Field, Segmented, useToast, Chip, useConfirm, NotMedicalAdvice } from '../ui/ui';
 import { IChevron, IBottle, IUsers, IChart, IExport, ISliders, IShield, ITrash, IEdit, IBell, ICrown, ISignOut } from '../ui/icons';
 import { BabyAvatar } from './Home';
 import {
@@ -9,14 +9,14 @@ import {
   deleteAccount, currentUserId, accessibleBabies, selectBaby, unsyncedCount, leaveBaby,
 } from '../lib/store';
 import { formatDateKey, describeAge, daysBetween, todayKey, listTimezones } from '../lib/time';
-import { syncMode, syncNow, syncStatus, syncDiagnostics } from '../lib/sync';
+import { syncMode, syncNow, syncStatus, syncDiagnostics, emailInvite } from '../lib/sync';
 import { formatAgo } from '../lib/time';
 import { config } from '../lib/config';
 import type { FeedingPreference } from '../lib/types';
 import { usePlus, PlusBadge, PlusLink, PlusNote, chooseFreeCaregiver } from '../ui/plus';
 import { BabySwitcher } from '../ui/babies';
 import { memberState, pausedWhenPlusEnds, freeSlotId, LIMITS } from '../lib/plans';
-import { checkBirthDetails, csvSafe } from '../lib/validate';
+import { checkBirthDetails, csvSafe, babyNameError, BABY_NAME_MAX } from '../lib/validate';
 
 const PREF_LABEL: Record<FeedingPreference, string> = { breast: 'Breastfed', formula: 'Formula fed', combination: 'Combination fed' };
 
@@ -39,7 +39,7 @@ export function Settings() {
       <header className="screen-head"><span /><h1>Settings</h1><span /></header>
       <button className="card profile-card" onClick={go({ name: 'profile' })}>
         <BabyAvatar src={baby.photograph_url} name={baby.name} size={72} />
-        <span className="row-main"><span className="row-title big">{baby.name}</span><span className="row-sub">Born {formatDateKey(baby.date_of_birth, 'long')}<br />({describeAge(age)})</span></span>
+        <span className="row-main"><span className="row-title big name-clamp">{baby.name}</span><span className="row-sub">Born {formatDateKey(baby.date_of_birth, 'long')}<br />({describeAge(age)})</span></span>
         <IChevron />
       </button>
       <button className="link" onClick={() => setSwitching(true)}>{babies.length > 1 ? `Switch baby (${babies.length} profiles) or add one` : 'Add another baby'}</button>
@@ -69,8 +69,10 @@ export function Settings() {
       <div className="card list">
         <Row icon={<ISignOut />} title="Sign out" sub={me?.email ? `Signed in as ${me.email}` : undefined} onClick={onSignOut} />
       </div>
+      <NotMedicalAdvice small />
       <p className="muted tiny center">Bebig {config.version} · {syncMode() === 'local' ? 'Local mode: data is stored on this device only' : 'Cloud sync on'}</p>
       <p className="muted tiny center"><a className="link" href="https://bebig.mvriba.com/" target="_blank" rel="noopener">Discover more about Bebig</a></p>
+      <p className="muted tiny center">Bebig is made by MVR Studios · <span className="nowrap">Business ID 3485332-7</span></p>
     </div>
   );
 }
@@ -88,7 +90,8 @@ export function ProfileEdit({ onBack }: { onBack: () => void }) {
     setErr(null);
     if (!f.name.trim()) return setErr('Please enter a name.');
     if (!f.date_of_birth || f.date_of_birth > todayKey(f.timezone)) return setErr('Please enter a valid date of birth.');
-    if (f.name.trim().length > 80) return setErr('Please keep the name under 80 characters.');
+    const nameErr = babyNameError(f.name);
+    if (nameErr) return setErr(nameErr);
     const birth = checkBirthDetails(f);
     if (!birth.ok) return setErr(birth.error);
     if (f.timezone !== b.timezone && !(await confirm({ title: 'Change time zone?', text: 'All times and daily totals will be shown in the new zone. Recorded moments stay the same.', ok: 'Change' }))) return;
@@ -102,7 +105,7 @@ export function ProfileEdit({ onBack }: { onBack: () => void }) {
         <label className="btn soft small">Change photo<input type="file" accept="image/*" hidden onChange={e => onPhoto(e.target.files?.[0])} /></label>
         {b.photograph_url && <button className="link small" onClick={() => updateBaby(b.baby_id, { photograph_url: null })}>Remove</button>}
       </div>
-      <Field label="Name"><input value={f.name} onChange={set('name')} /></Field>
+      <Field label="Name"><input value={f.name} maxLength={BABY_NAME_MAX} onChange={set('name')} /></Field>
       <div className="two"><Field label="Date of birth"><input type="date" value={f.date_of_birth} onChange={set('date_of_birth')} /></Field><Field label="Time of birth" hint="(optional)"><input type="time" value={f.time_of_birth} onChange={set('time_of_birth')} /></Field></div>
       <Field label="Sex" hint="(used for WHO growth references)"><Segmented label="Sex" value={f.sex} onChange={v => setF({ ...f, sex: v })} options={[{ value: 'female', label: 'Female' }, { value: 'male', label: 'Male' }]} /></Field>
       <Field label="Time zone"><TzSelect value={f.timezone} onChange={v => setF({ ...f, timezone: v })} /></Field>
@@ -159,13 +162,44 @@ export function FeedingPrefPage({ onBack }: { onBack: () => void }) {
   );
 }
 
+/** Opens the phone's share sheet with a ready invitation message (falls back to copying it). */
+async function shareInvite(email: string, baby: string): Promise<'shared' | 'cancelled' | 'copied' | 'failed'> {
+  const text = `I’ve invited you to help keep track of ${baby}’s day on Bebig. Sign in or create a free account at https://bebig.app/ with ${email}, and you’ll see the invitation.`;
+  if (navigator.share) {
+    try { await navigator.share({ title: 'Bebig invitation', text }); return 'shared'; }
+    catch (e: any) { if (e?.name === 'AbortError') return 'cancelled'; }
+  }
+  try { await navigator.clipboard.writeText(text); return 'copied'; } catch { return 'failed'; }
+}
+
 export function SharingPage({ onBack }: { onBack: () => void }) {
   const ctx = useBaby(); const toast = useToast(); const confirm = useConfirm(); const plus = usePlus();
   const b = ctx!.baby; const isOwner = ctx!.role === 'owner';
   const rows = useStore(s => Object.values(s.access).filter(a => a.baby_id === b.baby_id && a.invitation_status !== 'declined'));
   const users = useStore(s => s.users);
   const [email, setEmail] = useState(''); const [err, setErr] = useState<string | null>(null); const [limitHit, setLimitHit] = useState(false);
-  const invite = () => { setErr(null); setLimitHit(false); try { inviteCaregiver(b.baby_id, email, 'caregiver', plus?.caregivers); setEmail(''); toast('Invitation created'); } catch (e: any) { setErr(e.message); setLimitHit(!!e.planLimit); } };
+  const babyFirst = b.name.trim().split(/\s+/)[0] || b.name;
+  const share = async (to: string) => {
+    const r = await shareInvite(to, babyFirst);
+    if (r === 'copied') toast('Invitation message copied — paste it into a message');
+    else if (r === 'failed') toast('Couldn’t open sharing on this device');
+  };
+  const invite = () => {
+    setErr(null); setLimitHit(false);
+    try {
+      const to = email.trim().toLowerCase();
+      const access_id = inviteCaregiver(b.baby_id, email, 'caregiver', plus?.caregivers); setEmail('');
+      if (syncMode() !== 'remote') { toast('Invitation created'); return; }
+      toast(`Sending an invitation to ${to}…`);
+      emailInvite(access_id).then(st => {
+        const shareIt = { label: 'Share', run: () => share(to) };
+        if (st === 'sent') toast(`Invitation emailed to ${to}`, shareIt);
+        else if (st === 'offline' || st === 'not_synced') toast('Invitation saved. We couldn’t email it yet — you can share it instead.', shareIt);
+        else if (st === 'daily_limit') toast('Invitation saved. You’ve sent a lot of invitation emails today — share this one instead.', shareIt);
+        else toast('Invitation saved, but the email couldn’t be sent. Share it instead.', shareIt);
+      });
+    } catch (e: any) { setErr(e.message); setLimitHit(!!e.planLimit); }
+  };
   const active = rows.filter(r => r.invitation_status === 'accepted'), pending = rows.filter(r => r.invitation_status === 'pending'), revoked = rows.filter(r => r.invitation_status === 'revoked');
   if (!plus) return null;
   const nameOf = (a: typeof rows[number]) => (a.user_id && users[a.user_id]?.display_name) || a.invited_email || '?'; // an empty name must not crash the page
@@ -180,11 +214,13 @@ export function SharingPage({ onBack }: { onBack: () => void }) {
       <h2 className="sec-title">Members</h2>
       <div className="card list">{active.map(a => {
         const ms = memberState(a, active, st);
+        const showKeep = ms !== 'free' && active.length > 2 && (ms === 'paused' || temporary);
         return (
-          <Row key={a.access_id} icon={<span className={`avatar avatar-ph sm ${ms === 'paused' ? 'paused' : ''}`}>{nameOf(a)[0].toUpperCase()}</span>}
+          // With two buttons there isn't room beside the name and email, so they move to their own line below.
+          <Row key={a.access_id} className={showKeep ? 'row-actions-below' : ''} icon={<span className={`avatar avatar-ph sm ${ms === 'paused' ? 'paused' : ''}`}>{nameOf(a)[0].toUpperCase()}</span>}
             title={nameOf(a)} sub={<>{a.invited_email} · {STATE_LABEL[ms]}{ms === 'free' && active.length > 2 && !st.plus ? ' · on the free plan' : ''}</>}
             right={isOwner && a.role !== 'owner' ? <span className="btn-row">
-              {ms !== 'free' && active.length > 2 && (ms === 'paused' || temporary) && <button className="btn soft small" onClick={() => keep(a.access_id)}>{ms === 'paused' ? 'Unpause' : 'Keep on free'}</button>}
+              {showKeep && <button className="btn soft small" onClick={() => keep(a.access_id)}>{ms === 'paused' ? 'Unpause' : 'Keep on free'}</button>}
               <button className="btn soft small danger" onClick={async () => { if (await confirm({ title: 'Revoke access?', text: `${a.invited_email} will no longer see ${b.name}’s records.`, ok: 'Revoke', danger: true })) { revokeAccess(a.access_id); toast('Access revoked'); } }}>Revoke</button>
             </span> : null} />
         );
@@ -198,7 +234,10 @@ export function SharingPage({ onBack }: { onBack: () => void }) {
         <div className="alert notice"><PlusBadge /><span>Paused caregivers can’t see {b.name}’s records until you get Bebig Plus. Nothing they logged has been deleted. <PlusLink /></span></div>
       )}
       {pending.length > 0 && <><h2 className="sec-title">Pending invitations</h2><div className="card list">{pending.map(a => (
-        <Row key={a.access_id} title={a.invited_email} sub="Waiting for them to sign in and accept" right={isOwner ? <button className="btn soft small" onClick={() => revokeAccess(a.access_id)}>Cancel</button> : null} />
+        <Row key={a.access_id} title={a.invited_email} sub="Waiting for them to sign in and accept" right={isOwner ? <span className="btn-row">
+          <button className="btn soft small" onClick={() => share(a.invited_email)}>Share</button>
+          <button className="btn soft small" onClick={() => revokeAccess(a.access_id)}>Cancel</button>
+        </span> : null} />
       ))}</div></>}
       {isOwner ? (
         <>
@@ -208,7 +247,7 @@ export function SharingPage({ onBack }: { onBack: () => void }) {
           {err && <div className="alert error">{err}</div>}
           {limitHit && <PlusLink />}
           <button className="btn primary block" onClick={invite} disabled={!email}>Send invitation</button>
-          <p className="muted small">Caregivers can view, add and edit activity and measurements. Only you (the owner) can manage access or delete the profile. They’ll see the invitation after signing in with this email{syncMode() === 'local' ? ' — in local mode, on this device (try a second browser tab)' : ''}.</p>
+          <p className="muted small">Caregivers can view, add and edit activity and measurements. Only you (the owner) can manage access or delete the profile. {syncMode() === 'local' ? 'They’ll see the invitation after signing in with this email — in local mode, on this device (try a second browser tab).' : 'We’ll email them an invitation. They accept it by signing in or creating a free account with this email. You can also share the invitation yourself, e.g. in a message.'}</p>
         </>
       ) : <>
         <p className="muted small">Only the profile owner can invite or remove people.</p>
@@ -304,14 +343,14 @@ export function PrivacyPage({ onBack }: { onBack: () => void }) {
         <p><strong>Your baby’s records are sensitive.</strong> Bebig treats them as health-related personal data.</p>
         <ul>
           <li>Only people you invite and who accept can see a baby profile. Access is enforced by the database, not just the app.</li>
-          <li>Data is encrypted in transit (HTTPS) and at rest. We prefer EU hosting.</li>
+          <li>Data is encrypted in transit (HTTPS) and at rest, and stored in the EU.</li>
           <li>Records are never shared with advertising networks and never sold.</li>
           <li>The AI assistant only reads records for the selected baby, and only for people with access.</li>
           <li>Records are not used to train third-party AI models.</li>
-          <li>You can export or delete your data at any time (Settings → Data).</li>
+          <li>You can export or delete your data at any time (Settings → Data export &amp; deletion, and Settings → Account).</li>
         </ul>
         <p className="muted small">{syncMode() === 'local' ? 'You’re in local mode: everything stays in this browser on this device. Clearing browser data removes it.' : 'Cloud sync is on.'}</p>
-        <p className="muted small">The full privacy policy, lawful basis and retention periods will be published before public release (GDPR review pending).</p>
+        <p className="small"><a className="link" href="/privacy/" target="_blank" rel="noopener">Privacy policy</a> · <a className="link" href="/terms/" target="_blank" rel="noopener">Terms of use</a></p>
       </div>
       <label className="row card"><span className="row-main"><span className="row-title">Allow AI phrasing by our server-side model</span><span className="row-sub">Numbers are always calculated from your records. Off by default.</span></span><input type="checkbox" className="switch" checked={p.ai_consent} onChange={e => onAiConsent(e.target.checked)} /></label>
     </Page>
