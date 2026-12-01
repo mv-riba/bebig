@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { Page, Field, Segmented, useToast, Empty, Row } from '../ui/ui';
+import { Page, Field, Segmented, useToast, Empty, Row, NotMedicalAdvice } from '../ui/ui';
 import { ITrash, IInfo, IChevron, IScale } from '../ui/icons';
 import { useBaby } from '../ui/hooks';
 import { useNav } from '../ui/nav';
@@ -136,6 +136,7 @@ export function GrowthCharts({ onBack }: { onBack: () => void }) {
           })}
         </div>
       )}
+      <NotMedicalAdvice />
       <p className="muted tiny">Reference: {WHO_SOURCE}</p>
     </Page>
   );

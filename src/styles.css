@@ -392,3 +392,6 @@ input:disabled { opacity: .6; } textarea { resize: vertical; } input::placeholde
 .tl-sync { display: inline-block; margin-top: 2px; font-size: 12px; font-weight: 700; border-radius: 999px; padding: 1px 8px; color: #7A4C2E; background: var(--peach-l); align-self: flex-start; }
 .tl-sync.failed { color: #8A2E1E; background: #F7DCD6; }
 @media (prefers-reduced-motion: reduce) { .spinner { animation: none; } }
+
+/* shared "not medical advice" line (Insights, Growth, nappy form, Settings) */
+.not-medical { margin-top: 12px; }

@@ -113,6 +113,12 @@ export function Stepper({ value, onChange, step = 1, min = 0, max = 999, unit, l
   );
 }
 
+/** One wording everywhere Bebig says something health-related (Play health policy; keeps Bebig a tracker, not a medical
+ *  device under EU MDR). The Assistant keeps its own short note. */
+export const NOT_MEDICAL_ADVICE = 'Bebig tracks routines and isn’t medical advice. If you’re worried about your baby, contact a healthcare professional.';
+export function NotMedicalAdvice({ small = false }: { small?: boolean }) {
+  return <p className={`muted ${small ? 'tiny center' : 'small'} not-medical`} role="note">{NOT_MEDICAL_ADVICE}</p>;
+}
 export function Empty({ icon, title, text, action }: { icon?: React.ReactNode; title: string; text?: string; action?: React.ReactNode }) {
   return <div className="empty">{icon && <div className="empty-ic">{icon}</div>}<strong>{title}</strong>{text && <p>{text}</p>}{action}</div>;
 }
