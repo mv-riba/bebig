@@ -472,6 +472,16 @@ export function restoreEntry(table: Kind, id: string) {
   setState(s => { const x = (s[table] as any)[id]; if (x) { x.deleted_at = null; x.updated_at = nowIso(); x.updated_by = currentUserId(); queue(s, table, x); } });
 }
 
+/** Overlapping entries merged into one (see lib/merge.ts): `keep` gets the merged times, the `drop` ids are deleted.
+ *  Returns an Undo that puts everything back as it was. */
+export function saveMerged(table: 'feeds' | 'sleeps' | 'extras', keep: any, merged: any, drop: string[]) {
+  const idf = idField[table];
+  const before = { ...(state[table] as any)[keep[idf]] ?? keep };
+  upsertEntry(table, { ...merged, [idf]: keep[idf], baby_id: keep.baby_id });
+  for (const id of drop) deleteEntry(table, id);
+  return () => { upsertEntry(table, before); for (const id of drop) restoreEntry(table, id); };
+}
+
 export const live = <T extends { deleted_at?: string | null; baby_id: string }>(rec: Record<string, T>, baby_id: string) =>
   Object.values(rec).filter(r => r.baby_id === baby_id && !r.deleted_at);
 
@@ -934,12 +944,13 @@ export function requeueBaby(baby_id: string) {
   });
 }
 
-/** First names of the other people who follow this baby ("Cristian", "Cristian and Anna"), for sync messages. */
-export function otherCaregiverNames(baby_id: string, s: State = state): string {
+/** The other people who follow this baby, for sync messages. `name` (first name) is set only when there's exactly
+ *  one other caregiver: with two or more, messages say "other caregivers" instead of listing everyone. */
+export function otherCaregivers(baby_id: string, s: State = state): { count: number; name: string | null } {
   const me = currentUserId();
-  const names = Object.values(s.access)
+  const ids = [...new Set(Object.values(s.access)
     .filter(a => a.baby_id === baby_id && a.invitation_status === 'accepted' && a.user_id && a.user_id !== me)
-    .map(a => s.users[a.user_id!]?.display_name?.trim().split(/\s+/)[0]).filter(Boolean) as string[];
-  const u = [...new Set(names)];
-  return u.length <= 1 ? (u[0] ?? '') : `${u.slice(0, -1).join(', ')} and ${u[u.length - 1]}`;
+    .map(a => a.user_id!))];
+  const name = ids.length === 1 ? s.users[ids[0]]?.display_name?.trim().split(/\s+/)[0] || null : null;
+  return { count: ids.length, name };
 }

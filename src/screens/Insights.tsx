@@ -1,7 +1,7 @@
 import React, { useMemo, useState } from 'react';
 import { useBaby } from '../ui/hooks';
 import { useNav } from '../ui/nav';
-import { useNow, Segmented, Empty } from '../ui/ui';
+import { useNow, Segmented, Empty, NotMedicalAdvice } from '../ui/ui';
 import { IMoon, IBottle, IPoo, ISparkle, IChart, IInfo } from '../ui/icons';
 import { buildInsights, EVIDENCE_LABEL } from '../lib/insights';
 import { formatDateKey, formatTime, formatMinutesOfDay } from '../lib/time';
@@ -131,6 +131,7 @@ export function Insights() {
           {rep.missingDays.length > 0 && <p className="muted small">{rep.missingDays.length} recent day{rep.missingDays.length > 1 ? 's have' : ' has'} no records, which affects these averages.</p>}
         </>
       )}
+      <NotMedicalAdvice />
     </div>
   );
 }

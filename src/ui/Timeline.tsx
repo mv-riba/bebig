@@ -7,7 +7,7 @@ import { colourLabel } from '../screens/LogPoo';
 import { IBreast, IBottle, IFormula, IPoo, IMoon, IDrop } from './icons';
 import { describeExtra } from '../lib/extras';
 import { TrackerIconSvg } from '../screens/Extras';
-import { useStore, unsyncedEntries, otherCaregiverNames, retryFailedSync } from '../lib/store';
+import { useStore, unsyncedEntries, otherCaregivers, retryFailedSync } from '../lib/store';
 import { useOnline } from './SyncBadge';
 import { useConfirm } from './ui';
 import { syncMode, syncNow } from '../lib/sync';
@@ -83,8 +83,8 @@ export function Timeline({ items, tz, fmt, onOpen, now }: { items: TItem[]; tz: 
   };
   const tap = async (i: TItem) => {
     if (syncTag(i) !== 'failed') return onOpen(i);
-    const others = otherCaregiverNames(i.e.baby_id);
-    if (await confirm({ title: 'This entry didn’t sync', text: `It’s safe on this phone, but ${others || 'your other devices'} can’t see it yet. Bebig tries again every few minutes.`, ok: 'Try again', cancel: 'Close' })) { retryFailedSync(); syncNow(); }
+    const o = otherCaregivers(i.e.baby_id); const others = o.name ?? (o.count ? 'other caregivers' : 'your other devices');
+    if (await confirm({ title: 'This entry didn’t sync', text: `It’s safe on this phone, but ${others} can’t see it yet. Bebig tries again every few minutes.`, ok: 'Try again', cancel: 'Close' })) { retryFailedSync(); syncNow(); }
   };
   return (
     <ol className="timeline">
