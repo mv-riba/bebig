@@ -10,7 +10,7 @@ import { BabySwitcher, OtherBabiesTimers } from '../ui/babies';
 import { lastFeed, lastPoo, lastCompletedSleep, dayStats } from '../lib/calc';
 import { buildInsights, EVIDENCE_LABEL } from '../lib/insights';
 import { formatTime, formatAgo, todayKey, formatDateKey, formatDuration, zonedParts, describeAge, daysBetween, tzGapNote, tzName, guessTimezone } from '../lib/time';
-import { sleepElapsed, sleepTimerTooLong, feedTimerTotals, useStore, currentUserId, roleFor, updateBaby, useSyncPhase, isStale, unsyncedEntries, otherCaregiverNames } from '../lib/store';
+import { sleepElapsed, sleepTimerTooLong, feedTimerTotals, useStore, currentUserId, roleFor, updateBaby, useSyncPhase, isStale, unsyncedEntries, otherCaregivers } from '../lib/store';
 import { SyncBadge, useOnline } from '../ui/SyncBadge';
 import { syncMode, syncNow } from '../lib/sync';
 import type { BabyProfile } from '../lib/types';
@@ -54,7 +54,7 @@ export function Home() {
   const unsure = updating || couldNot || offlineOld;
   const asOf = lastSynced ? `as of ${formatTime(lastSynced, tz, fmt)}` : 'not synced yet';
   const unsureSub = updating ? 'checking…' : asOf;
-  const others = useMemo(() => otherCaregiverNames(baby.baby_id), [baby.baby_id, accessKey, usersKey]);
+  const others = useMemo(() => otherCaregivers(baby.baby_id), [baby.baby_id, accessKey, usersKey]);
   const pendingN = waitingCount || outboxCount; const pendingNoun = waitingCount ? (pendingN === 1 ? 'entry is' : 'entries are') : (pendingN === 1 ? 'change is' : 'changes are');
 
   return (
@@ -70,9 +70,9 @@ export function Home() {
         <BabySwitcher open={switching} onClose={() => setSwitching(false)} />
         <SyncBadge />
       </header>
-      {updating && lastSynced && <p className="sync-note" role="status">Getting the latest{others ? ` from ${others}’s phone` : ''}… Last updated {formatAgo(lastSynced, now)}.</p>}
+      {updating && lastSynced && <p className="sync-note" role="status">{others.name ? `Getting the latest from ${others.name}’s phone…` : others.count ? 'Syncing with other caregivers…' : 'Getting the latest…'} Last updated {formatAgo(lastSynced, now)}.</p>}
       {couldNot && <p className="sync-note" role="status">Couldn’t get the latest. Showing what this phone had {lastSynced ? `at ${formatTime(lastSynced, tz, fmt)}` : 'before'}. <button className="link small" onClick={() => { syncNow(); }}>Try again</button></p>}
-      {remote && !online && pendingN > 0 && <p className="sync-note offline" role="status">You’re offline. {pendingN} {pendingNoun} saved on this phone and will sync when you’re back online.{others ? ` ${others} won’t see ${pendingN === 1 ? 'it' : 'them'} until then.` : ''}</p>}
+      {remote && !online && pendingN > 0 && <p className="sync-note offline" role="status">You’re offline. {pendingN} {pendingNoun} saved on this phone and will sync when you’re back online.{others.count ? ` ${others.name ?? 'Other caregivers'} won’t see ${pendingN === 1 ? 'it' : 'them'} until then.` : ''}</p>}
 
       <section className={`summary ${updating || couldNot ? 'is-stale' : ''}`} aria-label="Last activity" aria-busy={updating}>
         <button className={`sum-card sum-feed ${feedTimer ? 'is-active' : ''}`} onClick={() => nav.push({ name: 'feed' })} aria-label={feedTimer ? `Breastfeeding timer ${feedTimer.segment_started_at ? 'running' : 'paused'} since ${formatTime(feedTimer.started_at, tz, fmt)}. Open timer` : lf ? `Last feed ${formatTime(lf.start_datetime, tz, fmt)}, ${formatAgo(lf.start_datetime, now)}. Log feed` : 'No feeds yet. Log feed'}>
