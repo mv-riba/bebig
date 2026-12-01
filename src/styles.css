@@ -231,9 +231,15 @@ input:disabled { opacity: .6; } textarea { resize: vertical; } input::placeholde
 .insight footer { margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--line); }
 .ins-ic { width: 34px; height: 34px; border-radius: 50%; display: grid; place-items: center; flex: none; }
 .ic-sleep { background: var(--lav-l); color: var(--lav-d); } .ic-feeding { background: var(--sage-l); color: var(--sage-d); } .ic-poo { background: var(--peach-l); color: var(--peach-d); } .ic-overview { background: var(--cream-2); color: var(--peach-d); }
-.histo { margin-top: 10px; } .histo-bars { display: flex; align-items: flex-end; gap: 4px; height: 70px; }
-.histo-bars span { flex: 1; background: var(--lav); border-radius: 4px 4px 2px 2px; }
-.histo-axis { display: flex; justify-content: space-between; font-size: .72rem; color: var(--muted); margin-top: 4px; }
+.histo { margin-top: 10px; } .histo-plot { position: relative; }
+.histo-night { position: absolute; top: 0; bottom: 0; background: var(--accent-xl); border-radius: 6px; }
+.histo-bars { position: relative; display: flex; align-items: flex-end; gap: 3px; height: 80px; }
+.histo-bars span { flex: 1; min-width: 0; background: var(--lav); border-radius: 3px 3px 1px 1px; } .histo-bars span.on { background: var(--lav-d); }
+.histo-axis { position: relative; height: 1.1rem; font-size: .72rem; color: var(--muted); margin-top: 4px; }
+.histo-axis span { position: absolute; transform: translateX(-50%); } .histo-axis span:first-child { transform: none; } .histo-axis span:last-child { transform: translateX(-100%); }
+.histo-legend { display: flex; flex-wrap: wrap; gap: 4px 12px; font-size: .72rem; color: var(--muted); margin-top: 6px; } .histo-legend span { display: flex; align-items: center; gap: 5px; }
+.histo-legend .sw { width: 10px; height: 10px; border-radius: 3px; display: inline-block; } .sw-on { background: var(--lav-d); } .sw-night { background: var(--accent-xl); border: 1px solid var(--line); }
+.histo .tiny { margin-top: 4px; }
 .overview { display: flex; gap: 12px; align-items: flex-start; background: var(--accent-xl); }
 .pred-row { display: flex; gap: 12px; align-items: center; padding: 8px 0; } .pred-row + .pred-row { border-top: 1px solid var(--line); }
 .pred-row > div { display: flex; flex-direction: column; }

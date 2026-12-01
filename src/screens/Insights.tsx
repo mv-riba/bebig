@@ -4,18 +4,42 @@ import { useNav } from '../ui/nav';
 import { useNow, Segmented, Empty, NotMedicalAdvice } from '../ui/ui';
 import { IMoon, IBottle, IPoo, ISparkle, IChart, IInfo } from '../ui/icons';
 import { buildInsights, EVIDENCE_LABEL } from '../lib/insights';
-import { formatDateKey, formatTime } from '../lib/time';
+import { formatDateKey, formatTime, formatMinutesOfDay } from '../lib/time';
 import type { AIInsight } from '../lib/types';
 import { usePlus, PlusLock, PlusBadge, PlusNote, TrialNudge } from '../ui/plus';
 
 const CAT_ICON = { sleep: <IMoon />, feeding: <IBottle />, poo: <IPoo />, overview: <ISparkle /> };
 
-function Histogram({ data }: { data: number[] }) {
-  const max = Math.max(1, ...data.slice(6, 21));
+const NIGHT_START = 21, NIGHT_END = 6; // shaded for context only
+
+/** Hour label for the axis: "06" in 24h, "6am" in 12h; 24 is midnight at the end of the day. */
+function hourLabel(h: number, fmt: '24h' | '12h') {
+  if (fmt === '24h') return String(h).padStart(2, '0');
+  const hh = h % 24; return `${hh % 12 === 0 ? 12 : hh % 12}${hh < 12 ? 'am' : 'pm'}`;
+}
+
+/** True if hour h (00–23) overlaps the window, which may run past midnight. */
+function inWindow(h: number, w?: { start_minute: number; minutes: number }) {
+  if (!w) return false;
+  const a = w.start_minute, b = w.start_minute + w.minutes;
+  return [h * 60, h * 60 + 1440].some(x => x < b && x + 60 > a);
+}
+
+function Histogram({ data, win, fmt }: { data: number[]; win?: { start_minute: number; minutes: number }; fmt: '24h' | '12h' }) {
+  const winText = win ? `${formatMinutesOfDay(win.start_minute, fmt)}–${formatMinutesOfDay(win.start_minute + win.minutes, fmt)}` : null;
   return (
-    <div className="histo" aria-label="Average minutes asleep per hour, 06:00 to 21:00">
-      <div className="histo-bars">{data.slice(6, 21).map((v, i) => <span key={i} style={{ height: `${Math.max(4, (v / max) * 100)}%` }} title={`${String(i + 6).padStart(2, '0')}:00 · ${Math.round(v)} min`} />)}</div>
-      <div className="histo-axis"><span>6am</span><span>12pm</span><span>6pm</span></div>
+    <div className="histo" role="img" aria-label={`Average minutes asleep in each hour of the day, midnight to midnight${winText ? `. Highlighted: ${winText}, the usual sleep window` : ''}.`}>
+      <div className="histo-plot">
+        <span className="histo-night" style={{ left: 0, width: `${(NIGHT_END / 24) * 100}%` }} />
+        <span className="histo-night" style={{ left: `${(NIGHT_START / 24) * 100}%`, width: `${((24 - NIGHT_START) / 24) * 100}%` }} />
+        <div className="histo-bars">{data.map((v, h) => <span key={h} className={inWindow(h, win) ? 'on' : undefined} style={{ height: `${Math.max(4, (Math.min(60, v) / 60) * 100)}%` }} title={`${String(h).padStart(2, '0')}:00 · ${Math.round(v)} min`} />)}</div>
+      </div>
+      <div className="histo-axis" aria-hidden="true">{[0, 6, 12, 18, 24].map(h => <span key={h} style={{ left: `${(h / 24) * 100}%` }}>{hourLabel(h, fmt)}</span>)}</div>
+      <div className="histo-legend" aria-hidden="true">
+        {winText && <span><i className="sw sw-on" />{winText}, usual sleep window</span>}
+        <span><i className="sw sw-night" />Night ({hourLabel(NIGHT_START, fmt)}–{hourLabel(NIGHT_END, fmt)})</span>
+      </div>
+      <p className="muted tiny">Average minutes asleep each hour, full days only.</p>
     </div>
   );
 }
@@ -25,7 +49,7 @@ function InsightCard({ i, fmt, tz }: { i: AIInsight; fmt: '24h' | '12h'; tz: str
     <article className={`card insight ins-${i.category}`}>
       <header><span className={`ins-ic ic-${i.category}`}>{CAT_ICON[i.category]}</span><h3>{i.title}</h3><span className={`badge ev-${i.evidence_level}`}>{EVIDENCE_LABEL[i.evidence_level]}</span></header>
       <p>{i.description}</p>
-      {i.histogram && <Histogram data={i.histogram} />}
+      {i.histogram && <Histogram data={i.histogram} win={i.histogram_window} fmt={fmt} />}
       {i.limited_data_note && <p className="muted small"><IInfo size={14} /> {i.limited_data_note}</p>}
       <footer className="muted tiny">
         {i.observation_count} observation{i.observation_count === 1 ? '' : 's'} · {i.days_covered} day{i.days_covered === 1 ? '' : 's'} · {formatDateKey(i.date_range_start, 'short')}–{formatDateKey(i.date_range_end, 'short')} · updated {formatTime(i.generated_at, tz, fmt)}

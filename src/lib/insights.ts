@@ -36,7 +36,7 @@ export interface InsightReport {
   overview: string | null;
   trends: Trend[];
   needs: string[];
-  sleepHistogram: number[]; // 24 buckets, avg minutes asleep per hour
+  sleepHistogram: number[]; // 24 buckets (00–24), avg minutes asleep per hour over full days
 }
 export interface Trend { label: string; thisWeek: number | null; lastWeek: number | null; unit: string; format: (n: number) => string }
 
@@ -66,46 +66,53 @@ export function buildInsights(d: Data, fmt: TimeFormat = '24h', now = Date.now()
   const pooDays = new Set(poos.map(p => dateKey(p.datetime, tz)));
   const enoughData = dataDays.length >= MIN_DAYS;
 
-  // -------- Sleep histogram (avg minutes asleep per local hour across days with sleep logged) --------
+  // -------- Sleep histogram (avg minutes asleep per local hour, 00–24) --------
+  // Uses full days only (today is still in progress), counting any day that a completed sleep overlaps,
+  // so sleep that runs past midnight is counted on both days.
+  const doneSleeps = d.sleeps.filter(s => s.status === 'completed');
+  const dayBounds = (k: string): [number, number] => [dayStart(k, tz).getTime(), dayStart(addDays(k, 1), tz).getTime()];
+  const fullSleepDays = keys.filter(k => k !== today && doneSleeps.some(s => sleepSecondsIn(s, ...dayBounds(k), now) > 0));
   const sleepHistogram = new Array(24).fill(0);
-  const fullSleepDays = [...sleepDays];
   if (fullSleepDays.length) {
     for (const k of fullSleepDays) {
       const ds = dayStart(k, tz).getTime();
       for (let h = 0; h < 24; h++) {
         const a = ds + h * 3600000, b = a + 3600000;
-        for (const s of d.sleeps) if (s.status === 'completed') sleepHistogram[h] += sleepSecondsIn(s, a, b, now) / 60;
+        for (const s of doneSleeps) sleepHistogram[h] += sleepSecondsIn(s, a, b, now) / 60;
       }
     }
-    for (let h = 0; h < 24; h++) sleepHistogram[h] /= fullSleepDays.length;
+    for (let h = 0; h < 24; h++) sleepHistogram[h] = Math.min(60, sleepHistogram[h] / fullSleepDays.length);
   }
 
   // ================= SLEEP =================
   if (sleepDays.size >= MIN_DAYS && sleeps.length >= 4) {
-    // most common daytime nap period: best 3-hour window between 07:00 and 20:00, scored by share of days with sleep there
+    // most common sleep period: best 3-hour window anywhere in the 24 hours (it may cross midnight),
+    // scored by the share of full days with at least 30 min of sleep in it
+    const sleepIn = (a: number, b: number) => doneSleeps.reduce((acc, s) => acc + sleepSecondsIn(s, a, b, now) / 60, 0);
     let best = { start: 0, days: 0, minutes: 0 };
-    for (let st = 7 * 60; st <= 17 * 60; st += 30) {
+    for (let st = 0; st < 24 * 60; st += 30) {
       let daysHit = 0, total = 0;
-      for (const k of sleepDays) {
-        const a = dayStart(k, tz).getTime() + st * 60000, b = a + 180 * 60000;
-        const m = sleeps.reduce((acc, s) => acc + sleepSecondsIn(s, a, b, now) / 60, 0);
+      for (const k of fullSleepDays) {
+        const a = dayStart(k, tz).getTime() + st * 60000;
+        const m = sleepIn(a, a + 180 * 60000);
         if (m >= 30) daysHit++;
         total += m;
       }
       if (daysHit > best.days || (daysHit === best.days && total > best.minutes)) best = { start: st, days: daysHit, minutes: total };
     }
-    const cons = best.days / sleepDays.size;
-    if (best.days >= MIN_DAYS && cons >= 0.6) {
+    const cons = fullSleepDays.length ? best.days / fullSleepDays.length : 0;
+    if (fullSleepDays.length >= MIN_DAYS && best.days >= MIN_DAYS && cons >= 0.6) {
       // extend to 4h if the following hour also often contains sleep
       let len = 180;
       let hit4 = 0;
-      for (const k of sleepDays) { const a = dayStart(k, tz).getTime() + (best.start + 180) * 60000; const m = sleeps.reduce((acc, s) => acc + sleepSecondsIn(s, a, a + 3600000, now) / 60, 0); if (m >= 20) hit4++; }
-      if (hit4 / sleepDays.size >= 0.6) len = 240;
-      const ev = classify(sleepDays.size, sleeps.length, cons);
+      for (const k of fullSleepDays) { const a = dayStart(k, tz).getTime() + (best.start + 180) * 60000; if (sleepIn(a, a + 3600000) >= 20) hit4++; }
+      if (hit4 / fullSleepDays.length >= 0.6) len = 240;
+      const ev = classify(fullSleepDays.length, sleeps.length, cons);
       observations.push({
         ...base, insight_id: 'sleep-nap-window', insight_type: 'observation', category: 'sleep', title: 'Sleep pattern',
-        description: `Your baby has tended to sleep most frequently between ${formatMinutesOfDay(best.start, fmt)} and ${formatMinutesOfDay(best.start + len, fmt)} — on ${best.days} of the last ${sleepDays.size} days with sleep logged.`,
-        evidence_level: ev, observation_count: best.days, days_covered: sleepDays.size, histogram: sleepHistogram,
+        description: `Your baby has tended to sleep most frequently between ${formatMinutesOfDay(best.start, fmt)} and ${formatMinutesOfDay(best.start + len, fmt)} — on ${best.days} of the last ${fullSleepDays.length} full days with sleep logged.`,
+        evidence_level: ev, observation_count: best.days, days_covered: fullSleepDays.length,
+        histogram: sleepHistogram, histogram_window: { start_minute: best.start, minutes: len },
       });
     }
     const durs = sleeps.map(s => (s.duration_seconds || 0) / 60);
@@ -309,7 +316,7 @@ export function buildInsights(d: Data, fmt: TimeFormat = '24h', now = Date.now()
   if (enoughData && observations.length) {
     const parts: string[] = [];
     const fi = observations.find(o => o.insight_id === 'feed-interval'); if (fi) parts.push(fi.description.replace('Your baby has generally been ', '').replace(/\.$/, ''));
-    const sw = observations.find(o => o.insight_id === 'sleep-nap-window'); if (sw) parts.push('most daytime sleep ' + sw.description.split('between ')[1]?.split(' —')[0].replace(/^/, 'between '));
+    const sw = observations.find(o => o.insight_id === 'sleep-nap-window'); if (sw) parts.push('most sleep ' + sw.description.split('between ')[1]?.split(' —')[0].replace(/^/, 'between '));
     overview = parts.length ? `Over the last ${dataDays.length} days with records: ${parts.join('; ')}.` : `Patterns are starting to form across ${dataDays.length} days of records.`;
     if (missingDays.length) overview += ` ${missingDays.length} day${missingDays.length > 1 ? 's' : ''} in this period had no records, which reduces confidence.`;
   }
