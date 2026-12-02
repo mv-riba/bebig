@@ -52,13 +52,16 @@ function InsightCard({ i, fmt, tz, long }: { i: AIInsight; fmt: '24h' | '12h'; t
   const in4w = showRange && range === '4w';
   const canLong = !!plus?.can('long_trends');
   const name = ctx?.baby.name.split(' ')[0] ?? 'your baby';
+  const evBadge = (style?: React.CSSProperties) => <span className={`badge ev-${i.evidence_level}`} style={style}>{EVIDENCE_LABEL[i.evidence_level]}</span>;
   return (
     <article className={`card insight ins-${i.category}`}>
-      <header><span className={`ins-ic ic-${i.category}`}>{CAT_ICON[i.category]}</span><h3>{i.title}</h3>{!in4w && <span className={`badge ev-${i.evidence_level}`}>{EVIDENCE_LABEL[i.evidence_level]}</span>}</header>
+      {/* Sleep pattern card: the badge and the sentence go below the chart, so the chart sits at the same spot in both periods */}
+      <header><span className={`ins-ic ic-${i.category}`}>{CAT_ICON[i.category]}</span><h3>{i.title}</h3>{!showRange && evBadge()}</header>
       {showRange && <Segmented label="Sleep pattern period" value={range} onChange={setRange} options={[{ value: '7d', label: 'Last 7 days' }, { value: '4w', label: <>Last 4 weeks <PlusBadge /></> }]} />}
       {!in4w && <>
-        <p>{i.description}</p>
+        {!showRange && <p>{i.description}</p>}
         {i.histogram && <Histogram data={i.histogram} win={i.histogram_window} fmt={fmt} />}
+        {showRange && <><p style={{ marginTop: 10 }}>{evBadge({ marginLeft: 0 })}</p><p>{i.description}</p></>}
         {i.limited_data_note && <p className="muted small"><IInfo size={14} /> {i.limited_data_note}</p>}
         <footer className="muted tiny">
           {i.observation_count} observation{i.observation_count === 1 ? '' : 's'} · {i.days_covered} day{i.days_covered === 1 ? '' : 's'} · {formatDateKey(i.date_range_start, 'short')}–{formatDateKey(i.date_range_end, 'short')} · updated {formatTime(i.generated_at, tz, fmt)}
@@ -74,8 +77,8 @@ function LongSleep({ r, fmt }: { r: LongSleepReport; fmt: '24h' | '12h' }) {
   const c = r.comparison; const p = r.pattern;
   return (
     <div className="long-sleep">
-      {r.description && <p>{r.description}</p>}
       {p.fullDays.length > 0 && <Histogram data={p.histogram} win={p.window} fmt={fmt} />}
+      {r.description && <p>{r.description}</p>}
       {r.note && <p className="muted small"><IInfo size={14} /> {r.note}</p>}
       <h4>What’s changed</h4>
       {c.summary ? <>
