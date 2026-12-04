@@ -196,7 +196,7 @@ input:disabled { opacity: .6; } textarea { resize: vertical; } input::placeholde
 .cal-day { aspect-ratio: 1; border-radius: 50%; display: flex; flex-direction: column; align-items: center; justify-content: center; font-weight: 600; font-size: .92rem; position: relative; font-variant-numeric: tabular-nums; }
 .cal-day.today span:first-child { color: var(--accent-d); font-weight: 800; }
 /* selected day: only the number gets the filled circle (the whole cell was being filled, so it grew with the screen width) */
-.cal-day.sel .cal-num { background: var(--accent-d); color: #fff; }
+.cal-day.sel span.cal-num { background: var(--accent-d); color: #fff; }
 .cal-day.future { color: #C4C0B8; }
 .cal-dots { display: flex; gap: 2px; height: 5px; margin-top: 2px; }
 .dot { width: 5px; height: 5px; border-radius: 50%; display: block; }
