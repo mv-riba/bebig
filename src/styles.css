@@ -252,6 +252,16 @@ input:disabled { opacity: .6; } textarea { resize: vertical; } input::placeholde
 .long-sleep h4 { margin: 12px 0 0; font-size: .95rem; }
 .long-sleep .trend-rows { border-top: 1px solid var(--line); }
 .insight .plus-lock { margin: 8px 0 0; }
+/* Night feeds card: bars per hour of the night and per week */
+.nf { margin-top: 10px; }
+.nf-plot { display: flex; align-items: flex-end; gap: 4px; height: 96px; }
+.nf-col { flex: 1; min-width: 0; display: flex; flex-direction: column; justify-content: flex-end; align-items: center; gap: 2px; }
+.nf-bar { width: 100%; background: var(--sage-l); border-radius: 3px 3px 1px 1px; } .nf-bar.on { background: var(--sage); }
+.nf-val { font-size: .68rem; color: var(--muted); min-height: .9rem; }
+.nf-hours { display: flex; gap: 4px; margin-top: 4px; } .nf-hours span { flex: 1; min-width: 0; text-align: center; font-size: .72rem; color: var(--muted); }
+.nf-weeks .nf-plot, .nf-weeks .nf-hours { justify-content: center; } .nf-weeks .nf-col, .nf-weeks .nf-hours span { flex: 0 1 64px; } /* a few weeks stay slim bars instead of stretching across the card */
+.nf-h { margin: 12px 0 0; font-size: .95rem; }
+.sw-feed { background: var(--sage); }
 .trend-vals { display: flex; gap: 16px; align-items: baseline; flex-wrap: wrap; } .trend-vals em { font-style: normal; display: block; }
 .delta { font-size: .82rem; font-weight: 700; color: var(--muted); }
 

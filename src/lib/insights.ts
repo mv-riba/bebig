@@ -437,4 +437,98 @@ export function buildLongSleep(d: Data, fmt: TimeFormat = '24h', now = Date.now(
   return { windowStart, windowEnd, pattern, description, note, comparison: { recentStart, recentEnd, earlierStart, earlierEnd, recentDays: recentKeys.length, earlierDays: earlierKeys.length, rows, summary, needs } };
 }
 
+// ================= NIGHT FEEDS =================
+/** A night starts on day k at 21:00 and ends at 06:00 the next day (the same split as the sleep chart). */
+export const NIGHT_HOURS = 24 - DAY_HOURS.end + DAY_HOURS.start; // 9 hours: 21:00–06:00
+export const NIGHT_NIGHTS = 7;
+const NIGHT_WEEK_MIN_NIGHTS = 3;
+
+export interface NightWeek { start: string; end: string; nights: number; average: number } // start/end = the days the first/last night begin on
+export interface NightFeedsReport {
+  windowStart: string; windowEnd: string; // the days the first and last night of the window begin on
+  nights: { key: string; count: number }[]; // nights with feeds logged around them (oldest first)
+  feedCount: number;                        // night feeds in those nights
+  average: number;
+  min: number; max: number;
+  hours: number[];                          // NIGHT_HOURS values: average feeds per night in each hour, starting at 21:00
+  busy: { startHour: number; endHour: number } | null; // the busiest two hours in a row (local hours, may pass midnight)
+  description: string | null;
+  note: string | null;
+  evidence: Evidence;
+  weeks: NightWeek[];                       // 7-night blocks, newest first (only built for the long view)
+  change: string | null;                    // newest block vs. the one before it
+}
+
+/**
+ * Night feeds: how many feeds start between 21:00 and 06:00, which hours they fall in and how that moves week to week.
+ * Only nights that are over count, and a night only counts when something was logged around it (a feed between noon
+ * the day before and noon the day after), so a night nobody logged isn't read as "no feeds". Every logged feed is
+ * counted, so a breastfeed followed by a bottle a few minutes later shows as two.
+ */
+export function buildNightFeeds(d: Data, fmt: TimeFormat = '24h', now = Date.now(), nightsWanted = NIGHT_NIGHTS): NightFeedsReport {
+  const tz = d.baby.timezone;
+  const today = dateKey(new Date(now), tz);
+  const at = (k: string, h: number) => { const { y, m, d: dd } = parseKey(k); return zonedToUtc(y, m, dd, h, 0, tz).getTime(); };
+  const nightStart = (k: string) => at(k, DAY_HOURS.end), nightEnd = (k: string) => at(addDays(k, 1), DAY_HOURS.start);
+  const times = d.feeds.map(f => new Date(f.start_datetime).getTime()).sort((a, b) => a - b);
+
+  // the most recent finished nights, newest first
+  const keys: string[] = [];
+  for (let i = 1; keys.length < nightsWanted; i++) { const k = addDays(today, -i); if (nightEnd(k) <= now) keys.push(k); }
+  const counted = keys.map(k => {
+    const around = times.some(t => t >= at(k, 12) && t < at(addDays(k, 1), 12));
+    return { key: k, around, count: times.filter(t => t >= nightStart(k) && t < nightEnd(k)).length };
+  }).filter(n => n.around);
+  const nights = counted.map(({ key, count }) => ({ key, count })).reverse();
+
+  const hours = new Array(NIGHT_HOURS).fill(0);
+  for (const k of counted) for (const t of times) if (t >= nightStart(k.key) && t < nightEnd(k.key)) hours[Math.min(NIGHT_HOURS - 1, Math.floor((t - nightStart(k.key)) / 3600000))]++;
+  const n = nights.length;
+  for (let i = 0; i < hours.length; i++) hours[i] = n ? hours[i] / n : 0;
+  const counts = nights.map(x => x.count);
+  const feedCount = counts.reduce((a, b) => a + b, 0);
+  const average = n ? feedCount / n : 0;
+  const med = median(counts) ?? 0;
+  const consistency = n ? counts.filter(c => Math.abs(c - med) <= 1).length / n : 0;
+
+  // busiest two hours in a row
+  let busy: NightFeedsReport['busy'] = null;
+  if (feedCount > 0) {
+    let best = 0;
+    for (let i = 0; i + 1 < hours.length; i++) if (hours[i] + hours[i + 1] > hours[best] + (hours[best + 1] ?? 0)) best = i;
+    const h = (i: number) => (DAY_HOURS.end + i) % 24;
+    busy = { startHour: h(best), endHour: h(best + 2) };
+  }
+
+  let description: string | null = null, note: string | null = null;
+  if (n >= MIN_DAYS) {
+    const range = Math.min(...counts) === Math.max(...counts) ? `${counts[0]}` : `${Math.min(...counts)}–${Math.max(...counts)}`;
+    description = `Over the last ${n} nights, ${average === 0 ? 'no feeds were logged' : `about ${average.toFixed(1)} feeds a night were logged (${range})`} between ${formatMinutesOfDay(DAY_HOURS.end * 60, fmt)} and ${formatMinutesOfDay(DAY_HOURS.start * 60, fmt)}.`;
+    if (busy) description += ` They were most often between ${formatMinutesOfDay(busy.startHour * 60, fmt)} and ${formatMinutesOfDay(busy.endHour * 60, fmt)}.`;
+  } else note = `Log feeds around at least ${MIN_DAYS} nights to see this (${n} so far).`;
+  if (n >= MIN_DAYS && n < nightsWanted) note = `Only ${n} of the last ${nightsWanted} nights have feeds logged around them, so this fills in as you keep logging.`;
+
+  // 7-night blocks for the long view
+  const weeks: NightWeek[] = [];
+  if (nightsWanted > NIGHT_NIGHTS) {
+    for (let j = 0; j * NIGHT_NIGHTS < keys.length; j++) {
+      const block = counted.filter(c => { const i = keys.indexOf(c.key); return i >= j * NIGHT_NIGHTS && i < (j + 1) * NIGHT_NIGHTS; });
+      const inBlock = keys.slice(j * NIGHT_NIGHTS, (j + 1) * NIGHT_NIGHTS);
+      if (block.length >= NIGHT_WEEK_MIN_NIGHTS) weeks.push({ start: inBlock[inBlock.length - 1], end: inBlock[0], nights: block.length, average: block.reduce((a, b) => a + b.count, 0) / block.length });
+    }
+  }
+  let change: string | null = null;
+  if (weeks.length >= 2 && weeks[0].end === keys[0] && weeks[1].end === keys[NIGHT_NIGHTS]) { // the two newest blocks, side by side
+    const diff = weeks[0].average - weeks[1].average;
+    change = Math.abs(diff) < 0.5
+      ? `Night feeds look much the same as the week before (about ${weeks[0].average.toFixed(1)} a night).`
+      : `${diff > 0 ? 'More' : 'Fewer'} night feeds than the week before: about ${weeks[0].average.toFixed(1)} a night, ${diff > 0 ? 'up' : 'down'} from ${weeks[1].average.toFixed(1)}.`;
+  }
+  return {
+    windowStart: nights[0]?.key ?? today, windowEnd: nights[n - 1]?.key ?? today, nights, feedCount, average,
+    min: n ? Math.min(...counts) : 0, max: n ? Math.max(...counts) : 0, hours, busy, description, note,
+    evidence: classify(n, feedCount, consistency), weeks, change,
+  };
+}
+
 export { minutesOfDay };
