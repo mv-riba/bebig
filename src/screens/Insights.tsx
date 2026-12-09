@@ -3,8 +3,8 @@ import { useBaby } from '../ui/hooks';
 import { useNav } from '../ui/nav';
 import { useNow, Segmented, Empty, NotMedicalAdvice } from '../ui/ui';
 import { IMoon, IBottle, IPoo, ISparkle, IChart, IInfo } from '../ui/icons';
-import { buildInsights, buildLongSleep, EVIDENCE_LABEL, DAY_HOURS } from '../lib/insights';
-import type { LongSleepReport } from '../lib/insights';
+import { buildInsights, buildLongSleep, buildNightFeeds, EVIDENCE_LABEL, DAY_HOURS, NIGHT_NIGHTS } from '../lib/insights';
+import type { LongSleepReport, NightFeedsReport } from '../lib/insights';
 import { formatDateKey, formatTime, formatMinutesOfDay } from '../lib/time';
 import type { AIInsight } from '../lib/types';
 import { usePlus, PlusLock, PlusBadge, PlusNote, TrialNudge } from '../ui/plus';
@@ -101,12 +101,89 @@ function LongSleep({ r, fmt }: { r: LongSleepReport; fmt: '24h' | '12h' }) {
   );
 }
 
+/** Average feeds per night in each hour of the night (21:00 → 06:00), with the busiest two hours in a row highlighted. */
+function NightChart({ r, fmt }: { r: NightFeedsReport; fmt: '24h' | '12h' }) {
+  const max = Math.max(0.5, ...r.hours);
+  const startH = DAY_HOURS.end;
+  const inBusy = (h: number) => !!r.busy && (h === r.busy.startHour || h === (r.busy.startHour + 1) % 24);
+  const label = r.hours.map((v, i) => `${hourLabel((startH + i) % 24, fmt)}:00 ${v.toFixed(1)}`).join(', ');
+  return (
+    <div className="nf" role="img" aria-label={`Average night feeds per night in each hour, from ${hourLabel(startH, fmt)} to ${hourLabel(DAY_HOURS.start, fmt)}: ${label}.`}>
+      <div className="nf-plot">
+        {r.hours.map((v, i) => { const h = (startH + i) % 24; return (
+          <div key={i} className="nf-col" title={`${String(h).padStart(2, '0')}:00 · ${v.toFixed(1)} feeds a night`}>
+            <span className="nf-val">{v >= 0.05 ? v.toFixed(1) : ''}</span>
+            <span className={`nf-bar${inBusy(h) ? ' on' : ''}`} style={{ height: `${Math.max(3, (v / max) * 72)}px` }} />
+          </div>
+        ); })}
+      </div>
+      <div className="nf-hours" aria-hidden="true">{r.hours.map((_, i) => <span key={i}>{hourLabel((startH + i) % 24, fmt)}</span>)}</div>
+      <div className="histo-legend" aria-hidden="true"><span><i className="sw sw-feed" />Busiest two hours</span></div>
+      <p className="muted tiny">Average feeds per night that started in each hour.</p>
+    </div>
+  );
+}
+
+/** Average night feeds for each 7-night block, oldest to newest. */
+function NightWeeks({ r }: { r: NightFeedsReport }) {
+  const weeks = [...r.weeks].reverse();
+  const max = Math.max(1, ...weeks.map(w => w.average));
+  return (
+    <div className="nf nf-weeks" role="img" aria-label={`Average night feeds per night, week by week: ${weeks.map(w => `week from ${formatDateKey(w.start, 'short')} ${w.average.toFixed(1)}`).join(', ')}.`}>
+      <div className="nf-plot">
+        {weeks.map(w => (
+          <div key={w.start} className="nf-col" title={`${formatDateKey(w.start, 'short')}–${formatDateKey(w.end, 'short')} · ${w.nights} nights`}>
+            <span className="nf-val">{w.average.toFixed(1)}</span>
+            <span className="nf-bar on" style={{ height: `${Math.max(3, (w.average / max) * 72)}px` }} />
+          </div>
+        ))}
+      </div>
+      <div className="nf-hours" aria-hidden="true">{weeks.map(w => <span key={w.start}>{formatDateKey(w.start, 'short')}</span>)}</div>
+      <p className="muted tiny">Average feeds a night in each 7-night block, starting on the date shown. Blocks with fewer than 3 logged nights are left out.</p>
+    </div>
+  );
+}
+
+function NightFeedsCard({ week, long, fmt, tz, now }: { week: NightFeedsReport; long: NightFeedsReport; fmt: '24h' | '12h'; tz: string; now: number }) {
+  const [range, setRange] = useState<'7n' | '4w'>('7n');
+  const plus = usePlus(); const ctx = useBaby();
+  const canLong = !!plus?.can('long_trends');
+  const name = ctx?.baby.name.split(' ')[0] ?? 'your baby';
+  const in4w = range === '4w';
+  const r = in4w ? long : week;
+  const badge = <span className={`badge ev-${r.evidence}`} style={{ marginLeft: 0 }}>{EVIDENCE_LABEL[r.evidence]}</span>;
+  return (
+    <article className="card insight ins-feeding">
+      <header><span className="ins-ic ic-feeding"><IMoon /></span><h3>Night feeds</h3></header>
+      <Segmented label="Night feeds period" value={range} onChange={setRange} options={[{ value: '7n', label: `Last ${NIGHT_NIGHTS} nights` }, { value: '4w', label: <>Last 4 weeks <PlusBadge /></> }]} />
+      {in4w && !canLong ? <PlusLock title="The 4-week view is part of Bebig Plus" text={`See ${name}’s night feeds over the last 4 weeks, week by week.`} /> : <>
+        {r.nights.length >= 3 ? <>
+          <NightChart r={r} fmt={fmt} />
+          <p style={{ marginTop: 10 }}>{badge}</p>
+          <p>{r.description}</p>
+          {in4w && <>
+            <h4 className="nf-h">Week by week</h4>
+            {r.weeks.length >= 2 ? <><NightWeeks r={r} />{r.change && <p>{r.change}</p>}</> : <p className="muted small">The week-by-week view appears once at least two 7-night blocks have 3 or more nights logged.</p>}
+          </>}
+        </> : null}
+        {r.note && <p className="muted small"><IInfo size={14} /> {r.note}</p>}
+        <p className="muted tiny">Night is {String(DAY_HOURS.end).padStart(2, '0')}:00–{String(DAY_HOURS.start).padStart(2, '0')}:00. Every logged feed counts, so a breastfeed followed by a bottle shows as two.</p>
+        <footer className="muted tiny">
+          {r.feedCount} night feed{r.feedCount === 1 ? '' : 's'} · {r.nights.length} night{r.nights.length === 1 ? '' : 's'}{r.nights.length ? ` · ${formatDateKey(r.windowStart, 'short')}–${formatDateKey(r.windowEnd, 'short')}` : ''} · updated {formatTime(new Date(now).toISOString(), tz, fmt)}
+        </footer>
+      </>}
+    </article>
+  );
+}
+
 export function Insights() {
   const ctx = useBaby(); const nav = useNav(); const now = useNow(60000); const plus = usePlus();
   const [tab, setTab] = useState<'overview' | 'patterns' | 'predictions' | 'trends'>('overview');
   const [cat, setCat] = useState<'all' | 'sleep' | 'feeding' | 'poo'>('all');
   const rep = useMemo(() => ctx ? buildInsights(ctx.data, ctx.prefs.time_format, now) : null, [ctx, now]);
   const long = useMemo(() => ctx ? buildLongSleep(ctx.data, ctx.prefs.time_format, now) : undefined, [ctx, now]);
+  const nightWeek = useMemo(() => ctx ? buildNightFeeds(ctx.data, ctx.prefs.time_format, now) : undefined, [ctx, now]);
+  const nightLong = useMemo(() => ctx ? buildNightFeeds(ctx.data, ctx.prefs.time_format, now, 28) : undefined, [ctx, now]);
   if (!ctx || !rep || !plus) return null;
   const canPredict = plus.can('predictions');
   const lockedPredictions = <PlusLock title="Predictions are part of Bebig Plus" text={`Plus estimates ${ctx.baby.name.split(' ')[0]}’s next feed, nap and poo from your own records, with how confident each estimate is.`} />;
@@ -144,6 +221,9 @@ export function Insights() {
         <>
           <div className="chips"> {(['all', 'sleep', 'feeding', 'poo'] as const).map(c => <button key={c} className={`chip ${cat === c ? 'on' : ''}`} aria-pressed={cat === c} onClick={() => setCat(c)}>{c === 'all' ? 'All' : c === 'poo' ? 'Bowel movements' : c[0].toUpperCase() + c.slice(1)}</button>)}</div>
           {obs.length ? obs.map(i => <InsightCard key={i.insight_id} i={i} fmt={fmt} tz={tz} long={long} />) : <Empty title="No patterns here yet" text={rep.needs.find(n => n.toLowerCase().includes(cat === 'poo' ? 'bowel' : cat)) ?? 'Keep logging to see patterns.'} />}
+          {(cat === 'all' || cat === 'feeding') && nightWeek && nightLong && (nightWeek.nights.length >= 3
+            ? <NightFeedsCard week={nightWeek} long={nightLong} fmt={fmt} tz={tz} now={now} />
+            : cat === 'feeding' && nightWeek.note && <p className="muted small"><IInfo size={14} /> {nightWeek.note}</p>)}
         </>
       ) : notEnough)}
 
