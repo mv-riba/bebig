@@ -174,7 +174,7 @@ export function adoptRemoteUser(u: { user_id: string; email: string; display_nam
     }
     // babies must go before their entries
     s.outbox.sort((a, b) => (a.table === 'babies' ? 0 : 1) - (b.table === 'babies' ? 0 : 1));
-    s.users[u.user_id] = { created_at: t, ...s.users[u.user_id], user_id: u.user_id, email: u.email.toLowerCase(), display_name: s.users[u.user_id]?.display_name || u.display_name, updated_at: t };
+    s.users[u.user_id] = { ...s.users[u.user_id], created_at: s.users[u.user_id]?.created_at ?? t, user_id: u.user_id, email: u.email.toLowerCase(), display_name: s.users[u.user_id]?.display_name || u.display_name, updated_at: t };
     if (!s.prefs[u.user_id]) s.prefs[u.user_id] = defaultPrefs();
   });
   setSession(u.user_id);

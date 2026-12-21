@@ -68,7 +68,7 @@ export function createDemoBaby() {
     }
     for (const [days, w, l, h] of [[5, 3150, null, null], [12, 3480, 515, 352], [19, 3790, 525, 361]] as const) {
       const id = uuid();
-      s.growth[id] = { ...audit, measurement_id: id, measurement_date: addDays(dob, days), weight_grams: w, length_mm: l, head_circumference_mm: h, notes: days === 0 ? 'Birth' : null };
+      s.growth[id] = { ...audit, measurement_id: id, measurement_date: addDays(dob, days), weight_grams: w, length_mm: l, head_circumference_mm: h, notes: null };
     }
   });
   return baby_id;
