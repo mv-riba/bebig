@@ -158,8 +158,9 @@ async function push() {
           if (row.role === 'owner') { /* created by trigger on the server */ }
           else if (row.user_id === me || (row.invitation_status === 'declined' && row.invited_email === auth.user.email)) await rest('POST', 'rpc/respond_invitation', { p_access_id: row.access_id, p_accept: row.invitation_status === 'accepted' });
           else await rest('POST', `${table}?on_conflict=${id}`, pick('access', row), 'resolution=merge-duplicates,return=minimal');
-        } else if (op.table !== 'babies' && row.created_by !== me) {
-          // editing someone else's entry: plain update (insert policy requires created_by = me)
+        } else if (row.created_by !== me) {
+          // editing someone else's entry, or a baby profile another parent created: plain update. An upsert would be
+          // refused, because the insert policy requires created_by = me even when the row already exists.
           const { created_by, created_at, ...patch } = pick(op.table, row) as any;
           await rest('PATCH', `${table}?${id}=eq.${row[id]}`, patch, 'return=minimal');
         } else {
