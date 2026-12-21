@@ -23,7 +23,7 @@ test('day totals add decimal bottle amounts cleanly', () => {
     { ...base, feed_id: '2', feeding_type: 'formula', start_datetime: '2026-11-26T10:00:00Z', quantity_ml: 0.2 },
     { ...base, feed_id: '3', feeding_type: 'expressed', start_datetime: '2026-11-26T12:00:00Z', quantity_ml: 12.5 },
   ], poos: [], sleeps: [], growth: [] } as unknown as Data;
-  const st = dayStats(d, '2026-11-26', new Date('2026-11-26T20:00:00Z'));
+  const st = dayStats(d, '2026-11-26', new Date('2026-11-26T20:00:00Z').getTime());
   assert.equal(st.formulaMl, 0.3);
   assert.equal(st.expressedMl, 12.5);
 });
