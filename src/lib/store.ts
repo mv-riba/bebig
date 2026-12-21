@@ -657,6 +657,26 @@ export function stopSleep(e: SleepEntry, endAt?: string) {
   upsertEntry('sleeps', done, { kind: 'stop', at: t });
   return done;
 }
+/** Why a running sleep can't have its start moved to `startIso` (null if it can). Past times only: the sleep must have
+ *  started by now, no more than 24 h ago, and not after the first pause it already has. */
+export function sleepStartError(e: SleepEntry, startIso: string, now = Date.now()): string | null {
+  const t = Date.parse(startIso);
+  if (!Number.isFinite(t)) return 'Please enter a valid date and time.';
+  if (t > now + 60000) return 'The start time can’t be in the future.';
+  if (now - t > SLEEP_TIMER_MAX_MS) return 'A sleep timer can’t have started more than 24 hours ago. Use Manual to enter that sleep.';
+  const firstPause = (e.pauses || []).reduce((m, p) => Math.min(m, Date.parse(p.start)), Infinity);
+  if (t >= firstPause) return 'The start time must be before the first pause.';
+  return null;
+}
+/** Moves the start of a running (or paused) sleep, e.g. "baby fell asleep 20 minutes ago". Past times only. */
+export function setSleepStart(e: SleepEntry, startIso: string) {
+  e = current(e); if (e.status === 'completed' || e.deleted_at) return e;
+  const err = sleepStartError(e, startIso); if (err) throw new Error(err);
+  const t = new Date(Math.min(Date.parse(startIso), Date.now())).toISOString();
+  const row = { ...e, start_datetime: t };
+  upsertEntry('sleeps', row);
+  return row;
+}
 /** Throws away a running timer. Never deletes a sleep another caregiver has already saved. */
 export function discardSleep(e: SleepEntry) {
   e = current(e); if (e.status === 'completed' || e.deleted_at) return;
