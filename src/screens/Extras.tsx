@@ -275,7 +275,7 @@ export function RunningExtraTimers() {
   const mine = timers.filter(t => t.baby_id === ctx.baby.baby_id).map(t => ({ t, def: ctx.allTrackers.find(d => d.tracker_id === t.tracker_id) })).filter(x => x.def);
   if (!mine.length) return null;
   return <>{mine.map(({ t, def }) => (
-    <button key={t.tracker_id} className="timer-bar" onClick={() => nav.push({ name: 'extra', trackerId: t.tracker_id })} aria-label={`${def!.name} timer ${t.segment_started_at ? 'running' : 'paused'}. Open to stop`}>
+    <button key={t.tracker_id} className="timer-bar" onClick={() => nav.push({ name: 'extra', trackerId: t.tracker_id ?? undefined })} aria-label={`${def!.name} timer ${t.segment_started_at ? 'running' : 'paused'}. Open to stop`}>
       <span className="tile-ic sm"><TrackerIconSvg icon={def!.icon} size={18} /></span>
       <span className="row-main"><span className="row-title">{def!.name}</span><span className="row-sub">{t.segment_started_at ? 'Running' : 'Paused'}</span></span>
       <span className="timer-bar-clock">{formatClock(extraTimerSeconds(t, now))}</span><span className="timer-bar-stop">Stop</span>
