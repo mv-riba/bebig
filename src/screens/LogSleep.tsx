@@ -3,7 +3,7 @@ import { syncNow } from '../lib/sync';
 import { Page, Segmented, Field, NotesField, useToast, useNow, Wave, useConfirm } from '../ui/ui';
 import { ITimer, ICalendar, IBed, IPause, IPlay, IStop, ITrash, IMoon } from '../ui/icons';
 import { useBaby } from '../ui/hooks';
-import { upsertEntry, deleteEntry, restoreEntry, startSleep, pauseSleep, resumeSleep, stopSleep, discardSleep, sleepElapsed, sleepTimerTooLong, getState, live } from '../lib/store';
+import { upsertEntry, deleteEntry, restoreEntry, startSleep, pauseSleep, resumeSleep, stopSleep, discardSleep, sleepElapsed, sleepTimerTooLong, setSleepStart, sleepStartError, getState, live } from '../lib/store';
 import { toLocalInput, fromLocalInput, formatClock, formatTime, formatDuration, dateKey } from '../lib/time';
 import type { SleepEntry } from '../lib/types';
 import { defaultTime } from './LogFeed';
@@ -40,6 +40,9 @@ export function LogSleep({ entryId, draftId, onKey, onDone }: { entryId?: string
   const [err, setErr] = useState<string | null>(null);
   // a sleep timer left running over 24 hours: entered by hand instead, and the timer is discarded once that's saved
   const [replacing, setReplacing] = useState<SleepEntry | null>(null);
+  // changing when a running sleep started ("fell asleep 20 minutes ago"): the picker's value while it is open
+  const [startDraft, setStartDraft] = useState<string | null>(null);
+  const [startErr, setStartErr] = useState<string | null>(null);
   // fetch the latest before anyone taps Start: another caregiver may have started a timer a moment ago
   useEffect(() => { syncNow().catch(() => { /* offline: the timer still works and syncs later */ }); }, []);
   if (!ctx) return null;
@@ -104,6 +107,27 @@ export function LogSleep({ entryId, draftId, onKey, onDone }: { entryId?: string
           <div className="timer-big">{formatClock(el)}</div>
           <div className="muted small">{a.status === 'paused' ? 'Paused · started' : 'Since sleep started ·'} {formatTime(a.start_datetime, tz, prefs.time_format)}</div>
         </Ring>
+        {startDraft === null
+          ? <button className="link small" onClick={() => { setStartErr(null); setStartDraft(toLocalInput(a.start_datetime, tz)); }}><ICalendar size={14} /> Change start time</button>
+          : (
+            <div className="start-edit">
+              <Field label="Fell asleep"><input type="datetime-local" value={startDraft} max={toLocalInput(new Date(now).toISOString(), tz)} onChange={e => setStartDraft(e.target.value)} /></Field>
+              {startErr && <div className="alert error" role="alert">{startErr}</div>}
+              <div className="btn-row">
+                <button className="btn soft" onClick={() => { setStartDraft(null); setStartErr(null); }}>Cancel</button>
+                <button className="btn primary" onClick={() => {
+                  let iso: string;
+                  try { iso = fromLocalInput(startDraft, tz); } catch (x: any) { return setStartErr(x.message); }
+                  const err = sleepStartError(a, iso); if (err) return setStartErr(err);
+                  // before an earlier sleep ended: the same stretch would be counted twice
+                  const clash = overlappingSleeps({ sleep_id: a.sleep_id, start_datetime: iso, end_datetime: new Date().toISOString() }, live(getState().sleeps, baby.baby_id));
+                  if (clash.length) return setStartErr(`That’s before the sleep that ended at ${formatTime(clash[clash.length - 1].end_datetime!, tz, prefs.time_format)}. Choose a later time.`);
+                  try { setSleepStart(a, iso); } catch (x: any) { return setStartErr(x.message); }
+                  setStartDraft(null); setStartErr(null); toast('Start time changed');
+                }}>Save</button>
+              </div>
+            </div>
+          )}
         <div className="btn-row">
           {a.status === 'paused'
             ? <button className="btn soft" onClick={() => resumeSleep(a)}><IPlay size={16} /> Resume</button>

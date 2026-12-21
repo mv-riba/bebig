@@ -223,3 +223,18 @@ test('time zone abbreviations follow summer time', async () => {
   assert.equal(tzName('America/Sao_Paulo', winter), 'GMT-3', 'no abbreviation known: the offset');
   assert.equal(tzName('Not/A_Zone'), 'A Zone time');
 });
+
+test('a running sleep’s start can be moved to the past only', async () => {
+  const { sleepStartError } = await import('../src/lib/store.ts');
+  const now = Date.parse('2026-12-21T12:00:00Z');
+  const iso = (ms: number) => new Date(ms).toISOString();
+  const sleep: any = { sleep_id: 's', baby_id: 'b', start_datetime: iso(now - 3600e3), status: 'active', pauses: [] };
+  assert.equal(sleepStartError(sleep, iso(now - 20 * 60e3), now), null);
+  assert.equal(sleepStartError(sleep, iso(now - 23 * 3600e3), now), null);
+  assert.match(sleepStartError(sleep, iso(now + 30 * 60e3), now)!, /future/);
+  assert.match(sleepStartError(sleep, iso(now - 25 * 3600e3), now)!, /24 hours/);
+  assert.match(sleepStartError(sleep, 'nope', now)!, /valid/);
+  const paused = { ...sleep, status: 'paused', pauses: [{ start: iso(now - 30 * 60e3), end: null }] };
+  assert.equal(sleepStartError(paused, iso(now - 40 * 60e3), now), null);
+  assert.match(sleepStartError(paused, iso(now - 10 * 60e3), now)!, /first pause/);
+});
